@@ -47,7 +47,9 @@ __all__: list[str] = [
     "HirQueryIndex",
     "ResolvedSymbolInfo",
     "build_hir_query_index",
+    "canonical_declaration",
     "format_function_signature",
+    "is_specialized_function_instance",
 ]
 
 SEMANTIC_TOKEN_TYPES: Final[tuple[str, ...]] = (
@@ -200,6 +202,18 @@ def _canonical_decl(node: HirNode) -> HirNode:
     return current
 
 
+def is_specialized_function_instance(func: HirFunction) -> bool:
+    """判断 ``HirFunction`` 是否为编译期克隆出的特化实例。"""
+
+    return _is_specialized_instance(func)
+
+
+def canonical_declaration(node: HirNode) -> HirNode:
+    """将参数包装、变量重定义或特化实例函数收敛至原始声明节点。"""
+
+    return _canonical_decl(node)
+
+
 @dataclass(frozen=True, slots=True)
 class _SpanRecord:
     """记录单个源码区间对应的节点及其自内向外的祖先链。"""
@@ -272,6 +286,11 @@ class HirQueryIndex:
         """返回按源码函数名分组的重载候选列表。"""
 
         return self._functions_by_name
+
+    def type_aliases_by_name(self) -> dict[str, HirTypeAlias]:
+        """返回模块可见的全部 ``HirTypeAlias`` 映射。"""
+
+        return self._type_aliases_by_name
 
     def node_chain_at(self, line: int, column: int) -> tuple[HirNode, ...]:
         """返回覆盖 ``(1-based line, 0-based unicode col)`` 的最内层节点及外层祖先链。"""
@@ -477,6 +496,15 @@ class HirQueryIndex:
         if nid in visited:
             return
         visited.add(nid)
+
+        if isinstance(node, HirModule) and node is not self.hir_module:
+            ns_span = node.name_span or node.span
+            if ns_span is not None and not ns_span.is_synthetic and ns_span.start.line > 0:
+                self._records.append(
+                    _SpanRecord(span=ns_span, node=node, ancestors=ancestors)
+                )
+                self._emit_token(ns_span, "namespace", ("declaration",))
+            return
 
         if node.span is not None and not node.span.is_synthetic and node.span.start.line > 0:
             self._records.append(_SpanRecord(span=node.span, node=node, ancestors=ancestors))

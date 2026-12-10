@@ -9,6 +9,10 @@ from typing import Final, cast
 from lsprotocol import types as lsp_types
 from pygls.lsp.server import LanguageServer
 
+from cy_lang_server.completion_and_signature import (
+    provide_completions,
+    provide_signature_help,
+)
 from cy_lang_server.document_store import DocumentSnapshot, WorkspaceDocumentAnalyzer
 from cy_lang_server.hir_index import SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES
 from cy_lang_server.uri_coords import lsp_position_to_source_position, uri_to_path
@@ -197,6 +201,35 @@ def create_language_server(*, compiler_root: Path | None = None) -> CyLanguageSe
         if snap.index is None:
             return []
         return snap.index.document_symbols()
+
+    @server.feature(
+        lsp_types.TEXT_DOCUMENT_COMPLETION,
+        lsp_types.CompletionOptions(trigger_characters=[".", " "]),
+    )
+    def _on_completion(  # pyright: ignore[reportUnusedFunction]
+        params: lsp_types.CompletionParams,
+    ) -> lsp_types.CompletionList:
+        return provide_completions(
+            server.analyzer,
+            params.text_document.uri,
+            params.position,
+        )
+
+    @server.feature(
+        lsp_types.TEXT_DOCUMENT_SIGNATURE_HELP,
+        lsp_types.SignatureHelpOptions(
+            trigger_characters=["(", ","],
+            retrigger_characters=[","],
+        ),
+    )
+    def _on_signature_help(  # pyright: ignore[reportUnusedFunction]
+        params: lsp_types.SignatureHelpParams,
+    ) -> lsp_types.SignatureHelp | None:
+        return provide_signature_help(
+            server.analyzer,
+            params.text_document.uri,
+            params.position,
+        )
 
     @server.feature(
         lsp_types.TEXT_DOCUMENT_SEMANTIC_TOKENS_FULL,

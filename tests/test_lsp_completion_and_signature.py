@@ -1,0 +1,469 @@
+"""Cy LSP 输入期未闭合表达式容错补全（``completion``）与重载签名提示（``signatureHelp``）单测。"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from lsprotocol import types as lsp_types
+
+from cy_lang_server import (
+    WorkspaceDocumentAnalyzer,
+    path_to_uri,
+    provide_completions,
+    provide_signature_help,
+)
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+def _send_lsp_frame(proc: subprocess.Popen[bytes], payload: dict[str, object]) -> None:
+    body = json.dumps(payload).encode("utf-8")
+    header = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
+    assert proc.stdin is not None
+    _ = proc.stdin.write(header + body)
+    proc.stdin.flush()
+
+
+def _read_lsp_frame(proc: subprocess.Popen[bytes]) -> dict[str, object]:
+    assert proc.stdout is not None
+    content_len = 0
+    while True:
+        line = proc.stdout.readline()
+        if not line:
+            raise AssertionError("LSP stdout closed unexpectedly")
+        text = line.decode("ascii").strip()
+        if not text:
+            break
+        if text.lower().startswith("content-length:"):
+            content_len = int(text.split(":", 1)[1].strip())
+    raw = proc.stdout.read(content_len)
+    return json.loads(raw.decode("utf-8"))
+
+
+def test_incomplete_dot_completion_for_class_narrowing_and_cref(tmp_path: Path) -> None:
+    """输入未闭合的 ``vec.``、``print(vec.sc`` 及 ``isinstance`` 分支内 ``v.`` 应精确补全成员。"""
+
+    analyzer = WorkspaceDocumentAnalyzer(compiler_root=_repo_root())
+    doc_path = tmp_path / "dot_case.cy"
+    uri = path_to_uri(doc_path)
+
+    # 1. 行尾裸点号 `    vec.`（未闭合语法）与 cref 只读方法过滤
+    source_1 = """\
+class Vec2:
+    x: int64
+    y: int64
+
+    def __init__(self, x: int64, y: int64) -> None:
+        self.x = x
+        self.y = y
+
+    def mutate(self, dx: int64) -> None:
+        self.x = self.x + dx
+
+    @const
+    def length_sq(self) -> int64:
+        return self.x * self.x + self.y * self.y
+
+def demo() -> None:
+    vec = Vec2(3, 4)
+    vec.
+"""
+    _ = analyzer.open_or_update_document(uri, source_1)
+    comp_1 = provide_completions(analyzer, uri, lsp_types.Position(line=17, character=8))
+    labels_1 = {item.label for item in comp_1.items}
+    assert {"x", "y", "mutate", "length_sq"} <= labels_1
+    assert "__init__" not in labels_1
+
+    # 2. 未闭合括号内带前缀 `    print(ro.le` 且接收者为 cref[Vec2]（仅暴露字段与 @const 方法）
+    source_2 = """\
+class Vec2:
+    x: int64
+    y: int64
+
+    def __init__(self, x: int64, y: int64) -> None:
+        self.x = x
+        self.y = y
+
+    def mutate(self, dx: int64) -> None:
+        self.x = self.x + dx
+
+    @const
+    def length_sq(self) -> int64:
+        return self.x * self.x + self.y * self.y
+
+def demo_const(ro: cref[Vec2]) -> None:
+    print(ro.
+"""
+    _ = analyzer.open_or_update_document(uri, source_2)
+    comp_2 = provide_completions(analyzer, uri, lsp_types.Position(line=16, character=13))
+    labels_2 = {item.label for item in comp_2.items}
+    assert "length_sq" in labels_2
+    assert "x" in labels_2
+    assert "mutate" not in labels_2
+
+    # 3. isinstance 流敏感分支收窄后点号补全
+    source_3 = """\
+class Boxed:
+    payload: int64
+    def __init__(self, p: int64) -> None:
+        self.payload = p
+    def doubled(self) -> int64:
+        return self.payload * 2
+
+def inspect_item(v: variant[Boxed, str]) -> None:
+    if isinstance(v, Boxed):
+        v.
+"""
+    _ = analyzer.open_or_update_document(uri, source_3)
+    comp_3 = provide_completions(analyzer, uri, lsp_types.Position(line=9, character=10))
+    labels_3 = {item.label for item in comp_3.items}
+    assert {"payload", "doubled"} <= labels_3
+
+    # 4. 未收窄 variant[A, B] 点号补全提取各分支公共成员交集
+    source_4 = """\
+class Cat:
+    age: int64
+    def __init__(self, a: int64) -> None:
+        self.age = a
+    def speak(self) -> str:
+        return "meow"
+    def purr(self) -> None:
+        pass
+
+class Dog:
+    age: int64
+    def __init__(self, a: int64) -> None:
+        self.age = a
+    def speak(self) -> str:
+        return "woof"
+
+def greet(pet: variant[Cat, Dog]) -> None:
+    pet.
+"""
+    _ = analyzer.open_or_update_document(uri, source_4)
+    comp_4 = provide_completions(analyzer, uri, lsp_types.Position(line=17, character=8))
+    labels_4 = {item.label for item in comp_4.items}
+    assert labels_4 == {"age", "speak"}
+
+
+def test_container_primitive_import_and_lexical_completions(tmp_path: Path) -> None:
+    """验证内建容器与 str 方法补全、import 模块/符号补全以及函数内词法作用域补全。"""
+
+    helper_file = tmp_path / "math_ext.cy"
+    _ = helper_file.write_text(
+        """\
+PI_APPROX: int64 = 3
+
+def clamp_val(v: int64, lo: int64, hi: int64) -> int64:
+    if v < lo:
+        return lo
+    if v > hi:
+        return hi
+    return v
+
+class Accumulator:
+    total: int64
+    def __init__(self, t: int64) -> None:
+        self.total = t
+""",
+        encoding="utf-8",
+    )
+
+    analyzer = WorkspaceDocumentAnalyzer(compiler_root=_repo_root())
+    main_path = tmp_path / "main_comp.cy"
+    uri = path_to_uri(main_path)
+
+    # 1. `import ma` 模块名补全与 `from math_ext import ` 导出符号补全
+    _ = analyzer.open_or_update_document(uri, "import ma\n")
+    mod_comp = provide_completions(analyzer, uri, lsp_types.Position(line=0, character=9))
+    assert "math_ext" in {item.label for item in mod_comp.items}
+
+    _ = analyzer.open_or_update_document(uri, "from math_ext import \n")
+    sym_comp = provide_completions(analyzer, uri, lsp_types.Position(line=0, character=21))
+    assert {"PI_APPROX", "clamp_val", "Accumulator"} <= {
+        item.label for item in sym_comp.items
+    }
+
+    # 2. 命名空间模块 `math_ext.`、list/dict/str 点号补全与局部词法补全
+    body_source = """\
+import math_ext
+
+def work(input_count: int64) -> None:
+    nums: list[int64] = [1, 2, 3]
+    scores: dict[str, int64] = {"a": 1}
+    title: str = "hello"
+    local_counter: int64 = input_count + 1
+    math_ext.
+"""
+    _ = analyzer.open_or_update_document(uri, body_source)
+    ns_comp = provide_completions(analyzer, uri, lsp_types.Position(line=7, character=13))
+    assert {"PI_APPROX", "clamp_val", "Accumulator"} <= {
+        item.label for item in ns_comp.items
+    }
+
+    list_src = body_source.replace("    math_ext.", "    nums.")
+    _ = analyzer.open_or_update_document(uri, list_src)
+    list_labels = {
+        item.label
+        for item in provide_completions(
+            analyzer, uri, lsp_types.Position(line=7, character=9)
+        ).items
+    }
+    assert list_labels == {"append", "contains"}
+
+    dict_src = body_source.replace("    math_ext.", "    scores.")
+    _ = analyzer.open_or_update_document(uri, dict_src)
+    dict_labels = {
+        item.label
+        for item in provide_completions(
+            analyzer, uri, lsp_types.Position(line=7, character=11)
+        ).items
+    }
+    assert dict_labels == {"contains", "remove", "values", "items"}
+
+    str_src = body_source.replace("    math_ext.", "    title.")
+    _ = analyzer.open_or_update_document(uri, str_src)
+    str_labels = {
+        item.label
+        for item in provide_completions(
+            analyzer, uri, lsp_types.Position(line=7, character=10)
+        ).items
+    }
+    assert {
+        "byte_at",
+        "byte_slice",
+        "codepoint_at",
+        "codepoint_len",
+        "grapheme_len",
+    } <= str_labels
+
+    lex_src = body_source.replace("    math_ext.", "    loc")
+    _ = analyzer.open_or_update_document(uri, lex_src)
+    lex_labels = {
+        item.label
+        for item in provide_completions(
+            analyzer, uri, lsp_types.Position(line=7, character=7)
+        ).items
+    }
+    assert "local_counter" in lex_labels
+
+
+def test_overload_and_method_signature_help(tmp_path: Path) -> None:
+    """验证重载函数、重载类构造器、实例方法与嵌套调用的 signatureHelp 及活跃参数定位。"""
+
+    analyzer = WorkspaceDocumentAnalyzer(compiler_root=_repo_root())
+    doc_path = tmp_path / "sig_case.cy"
+    uri = path_to_uri(doc_path)
+
+    base = """\
+class Point:
+    x: int64
+    y: int64
+
+    def __init__(self, v: int64) -> None:
+        self.x = v
+        self.y = v
+
+    @overload
+    def __init__(self, x: int64, y: int64) -> None:
+        self.x = x
+        self.y = y
+
+    def shift(self, dx: int64, dy: int64) -> int64:
+        return self.x + dx + self.y + dy
+
+def merge(a: int64, b: int64) -> int64:
+    return a + b
+
+@overload
+def merge(a: str, b: str, sep: str) -> str:
+    return a + sep + b
+
+def helper(n: int64) -> int64:
+    return n * 2
+
+def caller() -> None:
+    pt = Point(1, 2)
+    merge(helper(1), 
+"""
+    _ = analyzer.open_or_update_document(uri, base)
+    # `    merge(helper(1), ` 中 helper(1) 已闭合，光标在 merge 的第 2 个参数（index 1）
+    sig_merge = provide_signature_help(analyzer, uri, lsp_types.Position(line=28, character=21))
+    assert sig_merge is not None
+    assert len(sig_merge.signatures) == 2
+    assert sig_merge.active_parameter == 1
+    sig_labels = [s.label for s in sig_merge.signatures]
+    assert "def merge(a: int64, b: int64) -> int64" in sig_labels
+    assert "def merge(a: str, b: str, sep: str) -> str" in sig_labels
+
+    # 第 3 个参数时自动切换到 3 参数重载
+    src_arg3 = base.replace("    merge(helper(1), ", '    merge("a", "b", ')
+    _ = analyzer.open_or_update_document(uri, src_arg3)
+    sig_merge_3 = provide_signature_help(
+        analyzer, uri, lsp_types.Position(line=28, character=20)
+    )
+    assert sig_merge_3 is not None
+    assert sig_merge_3.active_parameter == 2
+    assert sig_merge_3.active_signature is not None
+    assert (
+        sig_merge_3.signatures[sig_merge_3.active_signature].label
+        == "def merge(a: str, b: str, sep: str) -> str"
+    )
+
+    # 重载构造器 `Point(10, `（剥离 self 参数）
+    src_ctor = base.replace("    merge(helper(1), ", "    Point(10, ")
+    _ = analyzer.open_or_update_document(uri, src_ctor)
+    sig_ctor = provide_signature_help(analyzer, uri, lsp_types.Position(line=28, character=14))
+    assert sig_ctor is not None
+    assert len(sig_ctor.signatures) == 2
+    assert sig_ctor.active_parameter == 1
+    ctor_labels = [s.label for s in sig_ctor.signatures]
+    assert "Point(v: int64) -> Point" in ctor_labels
+    assert "Point(x: int64, y: int64) -> Point" in ctor_labels
+
+    # 实例方法 `pt.shift(5, `（剥离 self 参数）
+    src_method = base.replace("    merge(helper(1), ", "    pt.shift(5, ")
+    _ = analyzer.open_or_update_document(uri, src_method)
+    sig_method = provide_signature_help(
+        analyzer, uri, lsp_types.Position(line=28, character=16)
+    )
+    assert sig_method is not None
+    assert len(sig_method.signatures) == 1
+    assert sig_method.signatures[0].label == "def Point.shift(dx: int64, dy: int64) -> int64"
+    assert sig_method.active_parameter == 1
+
+
+def test_stdio_completion_and_signature_help_roundtrip(tmp_path: Path) -> None:
+    """通过真实 ``--stdio`` 子进程验证补全与签名提示能力注册及 JSON-RPC 往返。"""
+
+    repo = _repo_root()
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "PYTHONPATH": f"{repo / 'lsp' / 'src'}:{repo}",
+    }
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "cy_lang_server", "--stdio"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    try:
+        _send_lsp_frame(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "processId": None,
+                    "rootUri": path_to_uri(tmp_path),
+                    "capabilities": {},
+                },
+            },
+        )
+        init_resp = _read_lsp_frame(proc)
+        result_obj = init_resp["result"]
+        assert isinstance(result_obj, dict)
+        caps = result_obj["capabilities"]
+        assert isinstance(caps, dict)
+        assert "completionProvider" in caps
+        assert "signatureHelpProvider" in caps
+
+        _send_lsp_frame(proc, {"jsonrpc": "2.0", "method": "initialized", "params": {}})
+
+        doc_uri = path_to_uri(tmp_path / "live_edit.cy")
+        live_code = """\
+def calc(x: int64, y: int64) -> int64:
+    return x + y
+
+def entry() -> None:
+    nums: list[int64] = [1, 2]
+    nums.
+"""
+        _send_lsp_frame(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {
+                    "textDocument": {
+                        "uri": doc_uri,
+                        "languageId": "cy",
+                        "version": 1,
+                        "text": live_code,
+                    }
+                },
+            },
+        )
+        # 读取首次 publishDiagnostics 通知后再发 completion 请求
+        first_msg = _read_lsp_frame(proc)
+        assert first_msg.get("method") == "textDocument/publishDiagnostics"
+
+        _send_lsp_frame(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "textDocument/completion",
+                "params": {
+                    "textDocument": {"uri": doc_uri},
+                    "position": {"line": 5, "character": 9},
+                },
+            },
+        )
+        comp_resp = _read_lsp_frame(proc)
+        comp_res = comp_resp["result"]
+        assert isinstance(comp_res, dict)
+        comp_items = comp_res["items"]
+        assert isinstance(comp_items, list)
+        assert {it["label"] for it in comp_items} == {"append", "contains"}
+
+        # 更新文档测试未闭合调用的 signatureHelp
+        live_code_2 = live_code.replace("    nums.", "    calc(42, ")
+        _send_lsp_frame(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didChange",
+                "params": {
+                    "textDocument": {"uri": doc_uri, "version": 2},
+                    "contentChanges": [{"text": live_code_2}],
+                },
+            },
+        )
+        diag_msg_2 = _read_lsp_frame(proc)
+        assert diag_msg_2.get("method") == "textDocument/publishDiagnostics"
+
+        _send_lsp_frame(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "textDocument/signatureHelp",
+                "params": {
+                    "textDocument": {"uri": doc_uri},
+                    "position": {"line": 5, "character": 13},
+                },
+            },
+        )
+        sig_resp = _read_lsp_frame(proc)
+        sig_res = sig_resp["result"]
+        assert isinstance(sig_res, dict)
+        assert sig_res["activeParameter"] == 1
+        sigs = sig_res["signatures"]
+        assert isinstance(sigs, list) and len(sigs) == 1
+        assert sigs[0]["label"] == "def calc(x: int64, y: int64) -> int64"
+
+        _send_lsp_frame(proc, {"jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": None})
+        _ = _read_lsp_frame(proc)
+        _send_lsp_frame(proc, {"jsonrpc": "2.0", "method": "exit", "params": None})
+        _ = proc.wait(timeout=5)
+    finally:
+        if proc.poll() is None:
+            proc.kill()

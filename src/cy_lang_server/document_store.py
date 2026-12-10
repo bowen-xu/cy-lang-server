@@ -35,6 +35,7 @@ class DocumentSnapshot:
     hir_module: HirModule | None
     index: HirQueryIndex | None
     diagnostics: tuple[lsp_types.Diagnostic, ...]
+    has_syntax_error: bool = False
 
 
 class WorkspaceDocumentAnalyzer:
@@ -135,6 +136,9 @@ class WorkspaceDocumentAnalyzer:
         except ModuleLoadError:
             return (None, None)
 
+        if any(d.stage in ("lexer", "parser") for d in sink.diagnostics):
+            return (None, None)
+
         v_lines = tuple(virtual_text.splitlines())
         idx = build_hir_query_index(
             target_path=abs_key,
@@ -188,9 +192,10 @@ class WorkspaceDocumentAnalyzer:
             for d in sink.diagnostics
             if d.source_path is None or os.path.abspath(d.source_path) == abs_key
         ]
+        has_syntax_error = any(d.stage in ("lexer", "parser") for d in file_diags)
 
         query_index: HirQueryIndex | None = None
-        if hir_module is not None:
+        if hir_module is not None and not has_syntax_error:
             query_index = build_hir_query_index(
                 target_path=abs_key,
                 source_lines=lines,
@@ -200,6 +205,13 @@ class WorkspaceDocumentAnalyzer:
             self._last_good_index[abs_key] = (hir_module, query_index)
         elif abs_key in self._last_good_index:
             _, query_index = self._last_good_index[abs_key]
+        elif hir_module is not None:
+            query_index = build_hir_query_index(
+                target_path=abs_key,
+                source_lines=lines,
+                hir_module=hir_module,
+                builtins_dir=self.builtins_dir,
+            )
 
         lsp_diags = [compiler_diagnostic_to_lsp(d, lines) for d in file_diags]
         if (
@@ -218,6 +230,7 @@ class WorkspaceDocumentAnalyzer:
             hir_module=hir_module,
             index=query_index,
             diagnostics=tuple(lsp_diags),
+            has_syntax_error=has_syntax_error,
         )
         self._snapshot_cache[abs_key] = (digest, snapshot)
         return snapshot
@@ -281,7 +294,9 @@ class WorkspaceDocumentAnalyzer:
             )
         return extra
 
-    def _search_paths_for(self, doc_path: Path) -> list[str]:
+    def search_paths_for(self, doc_path: Path) -> list[str]:
+        """返回指定文档对应的模块搜索路径列表（当前目录、工作区根目录与编译器根目录）。"""
+
         paths: list[str] = [str(doc_path.parent)]
         for root in self.workspace_roots:
             r_str = str(root)
@@ -291,6 +306,40 @@ class WorkspaceDocumentAnalyzer:
         if c_root not in paths:
             paths.append(c_root)
         return paths
+
+    def load_imported_module(
+        self,
+        doc_path: Path,
+        module_name: str,
+    ) -> HirModule | None:
+        """按模块名定位并加载被导入模块语义 HIR（供未写完的 ``from m import`` 补全使用）。"""
+
+        rel_parts = module_name.split(".")
+        rel_file = Path(*rel_parts).with_suffix(".cy")
+        candidates: list[Path] = [self.builtins_dir / rel_file]
+        for sp in self.search_paths_for(doc_path):
+            candidates.append(Path(sp) / rel_file)
+
+        target_file = next((cand.resolve() for cand in candidates if cand.is_file()), None)
+        if target_file is None:
+            return None
+
+        target_str = str(target_file)
+        sink = DiagnosticSink(default_source_path=target_str)
+        try:
+            return load_semantic_hir(
+                target_str,
+                search_paths=self.search_paths_for(target_file),
+                compiled=dict(self._shared_hir_cache),
+                include_entry_declarations=True,
+                source_overrides=dict(self._overlays),
+                diagnostic_sink=sink,
+            )
+        except ModuleLoadError:
+            return None
+
+    def _search_paths_for(self, doc_path: Path) -> list[str]:
+        return self.search_paths_for(doc_path)
 
     def _state_digest(
         self,

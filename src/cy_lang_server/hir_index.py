@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from pathlib import Path
@@ -477,7 +478,7 @@ class HirQueryIndex:
         elif isinstance(node, HirTypeAlias):
             self._emit_token(node.name_span, "type", ("declaration",))
         elif isinstance(node, HirImport):
-            self._emit_token(node.name_span, "namespace", ())
+            self._index_import_node(node, ancestors)
         elif isinstance(node, (HirUnresolvedType, HirGenericClassType)):
             target_decl = (
                 self._classes_by_name.get(node.name)
@@ -514,6 +515,138 @@ class HirQueryIndex:
                     is_member=True,
                 )
                 self._emit_token(node.name_span, tk, mods)
+
+    def _index_import_node(
+        self,
+        node: HirImport,
+        ancestors: tuple[HirNode, ...],
+    ) -> None:
+        if node.name_span is not None:
+            self._emit_token(node.name_span, "namespace", ())
+        if node.span is None or node.span.is_synthetic or node.span.start.line <= 0:
+            return
+
+        start_l = max(1, node.span.start.line)
+        end_l = min(len(self.source_lines), max(start_l, node.span.end.line))
+        import_line_num = 0
+        line_text = ""
+        for lnum in range(start_l, end_l + 1):
+            candidate = self.source_lines[lnum - 1]
+            if re.match(r"^\s*(?:from|import)\b", candidate):
+                import_line_num = lnum
+                line_text = candidate
+                break
+        if import_line_num == 0:
+            return
+
+        from_match = re.match(
+            r"^\s*from\s+([A-Za-z_][A-Za-z0-9_.]*)\s+import\s+(.*)$",
+            line_text,
+        )
+        if from_match is not None:
+            mod_span = SourceSpan(
+                start=SourcePosition(line=import_line_num, column=from_match.start(1)),
+                end=SourcePosition(line=import_line_num, column=from_match.end(1)),
+            )
+            self._emit_token(mod_span, "namespace", ())
+            clause = from_match.group(2).split("#", 1)[0]
+            clause_offset = from_match.start(2)
+            for orig_name, alias_name in node.names:
+                target_decl = self._find_imported_decl(node, orig_name, alias_name)
+                orig_m = re.search(rf"\b({re.escape(orig_name)})\b", clause)
+                if orig_m is not None:
+                    orig_span = SourceSpan(
+                        start=SourcePosition(
+                            line=import_line_num,
+                            column=clause_offset + orig_m.start(1),
+                        ),
+                        end=SourcePosition(
+                            line=import_line_num,
+                            column=clause_offset + orig_m.end(1),
+                        ),
+                    )
+                    self._bind_imported_symbol_span(target_decl, orig_span, ancestors)
+                if alias_name:
+                    alias_m = re.search(
+                        rf"\b{re.escape(orig_name)}\s+as\s+({re.escape(alias_name)})\b",
+                        clause,
+                    )
+                    if alias_m is not None:
+                        alias_span = SourceSpan(
+                            start=SourcePosition(
+                                line=import_line_num,
+                                column=clause_offset + alias_m.start(1),
+                            ),
+                            end=SourcePosition(
+                                line=import_line_num,
+                                column=clause_offset + alias_m.end(1),
+                            ),
+                        )
+                        self._bind_imported_symbol_span(target_decl, alias_span, ancestors)
+            return
+
+        imp_match = re.match(
+            r"^\s*import\s+([A-Za-z_][A-Za-z0-9_.]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?",
+            line_text,
+        )
+        if imp_match is not None:
+            mod_span = SourceSpan(
+                start=SourcePosition(line=import_line_num, column=imp_match.start(1)),
+                end=SourcePosition(line=import_line_num, column=imp_match.end(1)),
+            )
+            self._emit_token(mod_span, "namespace", ())
+            if imp_match.group(2):
+                alias_span = SourceSpan(
+                    start=SourcePosition(line=import_line_num, column=imp_match.start(2)),
+                    end=SourcePosition(line=import_line_num, column=imp_match.end(2)),
+                )
+                self._emit_token(alias_span, "namespace", ("declaration",))
+
+    def _find_imported_decl(
+        self,
+        imp: HirImport,
+        orig_name: str,
+        alias_name: str | None,
+    ) -> HirNode | None:
+        for resolved in imp.import_metadata.resolved_imports:
+            if resolved.source_name == orig_name:
+                for decl in resolved.imported_module.declarations:
+                    if isinstance(
+                        decl, (HirFunction, HirClass, HirProtocol, HirVarDecl, HirTypeAlias)
+                    ):
+                        dname = (
+                            decl.symbol_identity.source_name
+                            if isinstance(decl, HirFunction)
+                            and decl.symbol_identity.source_name
+                            else decl.name
+                        )
+                        if dname == orig_name:
+                            return canonical_declaration(decl)
+        key = alias_name or orig_name
+        funcs = self._functions_by_name.get(key)
+        if funcs:
+            return canonical_declaration(funcs[0])
+        return (
+            self._classes_by_name.get(key)
+            or self._protocols_by_name.get(key)
+            or self._type_aliases_by_name.get(key)
+        )
+
+    def _bind_imported_symbol_span(
+        self,
+        target_decl: HirNode | None,
+        span: SourceSpan,
+        ancestors: tuple[HirNode, ...],
+    ) -> None:
+        if target_decl is None:
+            return
+        canonical = canonical_declaration(target_decl)
+        self._records.append(_SpanRecord(span=span, node=canonical, ancestors=ancestors))
+        self._record_reference(canonical, span)
+        tk, mods = token_kind_for_target(
+            canonical, owner_of_member_id=self._owner_of_member_id
+        )
+        self._emit_token(span, tk, mods)
 
     def _record_reference(self, target: HirNode, span: SourceSpan | None) -> None:
         if span is None or span.is_synthetic or span.start.line <= 0:

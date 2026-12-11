@@ -1,4 +1,4 @@
-"""导入模块/符号补全、点号成员补全与词法作用域补全候选组装器。"""
+"""Completion item builders for imports, dot-member access, and lexical scope."""
 
 from __future__ import annotations
 
@@ -73,7 +73,7 @@ def complete_module_names(
     doc_path: Path,
     partial: str,
 ) -> list[lsp_types.CompletionItem]:
-    """扫描 ``builtins/`` 与模块搜索路径生成可导入模块名补全项。"""
+    """Scan ``builtins/`` and module search paths to build importable module name completions."""
 
     seen: set[str] = set()
     items: list[lsp_types.CompletionItem] = []
@@ -181,7 +181,7 @@ def complete_imported_symbols(
     module_name: str,
     partial: str,
 ) -> list[lsp_types.CompletionItem]:
-    """为 ``from <module_name> import <partial>`` 提供目标模块公开导出符号补全。"""
+    """Provide public exported symbol completions for ``from <module_name> import <partial>``."""
 
     target_mod: HirModule | None = None
     if snap.hir_module is not None:
@@ -202,7 +202,7 @@ def complete_members_for_receiver(
     resolved: ResolvedReceiver,
     member_prefix: str,
 ) -> list[lsp_types.CompletionItem]:
-    """根据已解析的点号接收者提供命名空间、类、协议、``variant``、容器或基础类型成员补全。"""
+    """Provide member completions for a resolved namespace, class, protocol, variant, or builtin."""
 
     if resolved.module_target is not None:
         return _export_decls_to_completion_items(
@@ -431,7 +431,7 @@ def complete_lexical_scope(
     line_1based: int,
     ident_prefix: str,
 ) -> list[lsp_types.CompletionItem]:
-    """按参数/局部变量 → 模块符号 → 内建函数/异常/类型 → 关键字优先级组装词法作用域补全。"""
+    """Build lexical-scope completions ordered by locals, module symbols, builtins, and keywords."""
 
     items: list[lsp_types.CompletionItem] = []
     seen: set[str] = set()

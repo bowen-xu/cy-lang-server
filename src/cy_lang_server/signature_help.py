@@ -1,4 +1,4 @@
-"""重载自由函数、重载类构造器、实例/协议方法与内建调用的 ``signatureHelp`` 构造器。"""
+"""Build ``signatureHelp`` entries for functions, constructors, methods, and builtins."""
 
 from __future__ import annotations
 
@@ -147,7 +147,7 @@ def signatures_for_name_call(
     index: HirQueryIndex | None,
     callee_name: str,
 ) -> tuple[list[lsp_types.SignatureInformation], list[HirNode | None]]:
-    """收集自由函数、类构造器或内建函数调用的全部重载签名。"""
+    """Collect all overload signatures for a free function, class constructor, or builtin call."""
 
     if index is not None:
         cls = index.classes_by_name().get(callee_name)
@@ -203,7 +203,7 @@ def signatures_for_member_call(
     resolved: ResolvedReceiver,
     method_name: str,
 ) -> tuple[list[lsp_types.SignatureInformation], list[HirNode | None]]:
-    """收集模块限定调用、类/协议方法或容器/基础类型方法的全部重载签名。"""
+    """Collect all overload signatures for a module-qualified, class/protocol, or builtin method."""
 
     if resolved.module_target is not None:
         mod_funcs: list[HirFunction] = []
@@ -302,7 +302,7 @@ def resolved_call_target_if_complete(
     open_paren_line: int,
     open_paren_col: int,
 ) -> HirNode | None:
-    """若当前调用表达式已闭合且成功重载决议，提取其权威目标函数用于高亮最佳重载。"""
+    """Extract the resolved target function when complete to highlight the best overload."""
 
     if index is None:
         return None
@@ -321,7 +321,7 @@ def select_active_signature(
     preferred_target: HirNode | None,
     comma_count: int,
 ) -> int:
-    """结合已决议重载目标与当前已输入逗号数选择最匹配的活跃签名下标。"""
+    """Select the best matching active signature index from resolved target and comma count."""
 
     if preferred_target is not None:
         for idx, cand in enumerate(candidate_nodes):

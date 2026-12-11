@@ -1,4 +1,4 @@
-"""Cy 语言服务器公共导出包。"""
+"""Public package exports for the Cy language server."""
 
 from __future__ import annotations
 

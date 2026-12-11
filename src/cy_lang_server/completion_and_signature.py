@@ -1,4 +1,4 @@
-"""输入期未闭合表达式容错补全（``completion``）与重载签名提示（``signatureHelp``）调度入口。"""
+"""Entry points for fault-tolerant ``completion`` and overload ``signatureHelp``."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def provide_completions(
     uri: str,
     lsp_pos: lsp_types.Position,
 ) -> lsp_types.CompletionList:
-    """根据光标上下文提供导入补全、未闭合点号成员补全或词法作用域补全。"""
+    """Provide import, incomplete dot-member, or lexical-scope completions at the cursor."""
 
     snap = analyzer.analyze_uri(uri)
     src_pos = lsp_position_to_source_position(lsp_pos, snap.source_lines)
@@ -93,7 +93,7 @@ def provide_signature_help(
     uri: str,
     lsp_pos: lsp_types.Position,
 ) -> lsp_types.SignatureHelp | None:
-    """解析光标外围未闭合调用，展示全部重载签名并高亮当前活跃参数。"""
+    """Resolve the enclosing call at the cursor and return overload signatures with active param."""
 
     snap = analyzer.analyze_uri(uri)
     if not snap.source_lines:

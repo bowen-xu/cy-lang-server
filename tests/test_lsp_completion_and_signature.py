@@ -1,4 +1,4 @@
-"""Cy LSP 输入期未闭合表达式容错补全（``completion``）与重载签名提示（``signatureHelp``）单测。"""
+"""Unit tests for fault-tolerant ``completion`` and overload ``signatureHelp`` in Cy LSP."""
 
 from __future__ import annotations
 
@@ -46,13 +46,13 @@ def _read_lsp_frame(proc: subprocess.Popen[bytes]) -> dict[str, object]:
 
 
 def test_incomplete_dot_completion_for_class_narrowing_and_cref(tmp_path: Path) -> None:
-    """输入未闭合的 ``vec.``、``print(vec.sc`` 及 ``isinstance`` 分支内 ``v.`` 应精确补全成员。"""
+    """Incomplete ``vec.``, ``print(vec.sc``, and narrowed ``v.`` should complete exact members."""
 
     analyzer = WorkspaceDocumentAnalyzer(compiler_root=_repo_root())
     doc_path = tmp_path / "dot_case.cy"
     uri = path_to_uri(doc_path)
 
-    # 1. 行尾裸点号 `    vec.`（未闭合语法）与 cref 只读方法过滤
+    # 1. Trailing bare dot `    vec.` (incomplete syntax) and cref read-only method filtering.
     source_1 = """\
 class Vec2:
     x: int64
@@ -79,7 +79,7 @@ def demo() -> None:
     assert {"x", "y", "mutate", "length_sq"} <= labels_1
     assert "__init__" not in labels_1
 
-    # 2. 未闭合括号内带前缀 `    print(ro.le` 且接收者为 cref[Vec2]（仅暴露字段与 @const 方法）
+    # 2. Unclosed paren with prefix `    print(ro.le` on cref[Vec2] (fields and @const methods).
     source_2 = """\
 class Vec2:
     x: int64
@@ -106,7 +106,7 @@ def demo_const(ro: cref[Vec2]) -> None:
     assert "x" in labels_2
     assert "mutate" not in labels_2
 
-    # 3. isinstance 流敏感分支收窄后点号补全
+    # 3. Dot completion after flow-sensitive isinstance branch narrowing.
     source_3 = """\
 class Boxed:
     payload: int64
@@ -124,7 +124,7 @@ def inspect_item(v: variant[Boxed, str]) -> None:
     labels_3 = {item.label for item in comp_3.items}
     assert {"payload", "doubled"} <= labels_3
 
-    # 4. 未收窄 variant[A, B] 点号补全提取各分支公共成员交集
+    # 4. Unnarrowed variant[A, B] dot completion intersects common members across branches.
     source_4 = """\
 class Cat:
     age: int64
@@ -152,7 +152,7 @@ def greet(pet: variant[Cat, Dog]) -> None:
 
 
 def test_container_primitive_import_and_lexical_completions(tmp_path: Path) -> None:
-    """验证内建容器与 str 方法补全、import 模块/符号补全以及函数内词法作用域补全。"""
+    """Verify container/str method, import module/symbol, and lexical-scope completions."""
 
     helper_file = tmp_path / "math_ext.cy"
     _ = helper_file.write_text(
@@ -178,7 +178,7 @@ class Accumulator:
     main_path = tmp_path / "main_comp.cy"
     uri = path_to_uri(main_path)
 
-    # 1. `import ma` 模块名补全与 `from math_ext import ` 导出符号补全
+    # 1. `import ma` module completion and `from math_ext import ` exported symbol completion.
     _ = analyzer.open_or_update_document(uri, "import ma\n")
     mod_comp = provide_completions(analyzer, uri, lsp_types.Position(line=0, character=9))
     assert "math_ext" in {item.label for item in mod_comp.items}
@@ -189,7 +189,7 @@ class Accumulator:
         item.label for item in sym_comp.items
     }
 
-    # 2. 命名空间模块 `math_ext.`、list/dict/str 点号补全与局部词法补全
+    # 2. Namespace `math_ext.`, list/dict/str dot completions, and local lexical completions.
     body_source = """\
 import math_ext
 
@@ -254,7 +254,7 @@ def work(input_count: int64) -> None:
 
 
 def test_overload_and_method_signature_help(tmp_path: Path) -> None:
-    """验证重载函数、重载类构造器、实例方法与嵌套调用的 signatureHelp 及活跃参数定位。"""
+    """Verify signatureHelp and active parameter tracking for overloads, ctors, and methods."""
 
     analyzer = WorkspaceDocumentAnalyzer(compiler_root=_repo_root())
     doc_path = tmp_path / "sig_case.cy"
@@ -292,7 +292,7 @@ def caller() -> None:
     merge(helper(1), 
 """
     _ = analyzer.open_or_update_document(uri, base)
-    # `    merge(helper(1), ` 中 helper(1) 已闭合，光标在 merge 的第 2 个参数（index 1）
+    # In `    merge(helper(1), `, helper(1) is closed; cursor is on merge's 2nd param (index 1).
     sig_merge = provide_signature_help(analyzer, uri, lsp_types.Position(line=28, character=21))
     assert sig_merge is not None
     assert len(sig_merge.signatures) == 2
@@ -301,7 +301,7 @@ def caller() -> None:
     assert "def merge(a: int64, b: int64) -> int64" in sig_labels
     assert "def merge(a: str, b: str, sep: str) -> str" in sig_labels
 
-    # 第 3 个参数时自动切换到 3 参数重载
+    # Automatically switch to the 3-parameter overload on the 3rd argument.
     src_arg3 = base.replace("    merge(helper(1), ", '    merge("a", "b", ')
     _ = analyzer.open_or_update_document(uri, src_arg3)
     sig_merge_3 = provide_signature_help(
@@ -315,7 +315,7 @@ def caller() -> None:
         == "def merge(a: str, b: str, sep: str) -> str"
     )
 
-    # 重载构造器 `Point(10, `（剥离 self 参数）
+    # Overloaded constructor `Point(10, ` (with self stripped).
     src_ctor = base.replace("    merge(helper(1), ", "    Point(10, ")
     _ = analyzer.open_or_update_document(uri, src_ctor)
     sig_ctor = provide_signature_help(analyzer, uri, lsp_types.Position(line=28, character=14))
@@ -326,7 +326,7 @@ def caller() -> None:
     assert "Point(v: int64) -> Point" in ctor_labels
     assert "Point(x: int64, y: int64) -> Point" in ctor_labels
 
-    # 实例方法 `pt.shift(5, `（剥离 self 参数）
+    # Instance method `pt.shift(5, ` (with self stripped).
     src_method = base.replace("    merge(helper(1), ", "    pt.shift(5, ")
     _ = analyzer.open_or_update_document(uri, src_method)
     sig_method = provide_signature_help(
@@ -339,7 +339,7 @@ def caller() -> None:
 
 
 def test_stdio_completion_and_signature_help_roundtrip(tmp_path: Path) -> None:
-    """通过真实 ``--stdio`` 子进程验证补全与签名提示能力注册及 JSON-RPC 往返。"""
+    """Verify completion/signatureHelp capabilities and JSON-RPC roundtrip over ``--stdio``."""
 
     repo = _repo_root()
     env = {
@@ -401,7 +401,7 @@ def entry() -> None:
                 },
             },
         )
-        # 读取首次 publishDiagnostics 通知后再发 completion 请求
+        # Read the initial publishDiagnostics notification before requesting completion.
         first_msg = _read_lsp_frame(proc)
         assert first_msg.get("method") == "textDocument/publishDiagnostics"
 
@@ -424,7 +424,7 @@ def entry() -> None:
         assert isinstance(comp_items, list)
         assert {it["label"] for it in comp_items} == {"append", "contains"}
 
-        # 更新文档测试未闭合调用的 signatureHelp
+        # Update document to test signatureHelp inside an unclosed call.
         live_code_2 = live_code.replace("    nums.", "    calc(42, ")
         _send_lsp_frame(
             proc,

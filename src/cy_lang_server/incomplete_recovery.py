@@ -1,4 +1,4 @@
-"""输入期半成品语法行内扫描、内存虚拟源码修补与点号接收者类型恢复。"""
+"""Inline scanning, virtual source patching, and dot-receiver recovery for incomplete edits."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ _FLOAT_BEFORE_DOT_RE: Final[re.Pattern[str]] = re.compile(r"(?:^|[^A-Za-z0-9_])\
 
 @dataclass(frozen=True, slots=True)
 class DotContext:
-    """描述光标前紧邻的成员访问上下文 ``<receiver_text>.<member_prefix>``。"""
+    """Describe a member-access context ``<receiver_text>.<member_prefix>`` before the cursor."""
 
     dot_col: int
     receiver_start_col: int
@@ -64,7 +64,7 @@ class DotContext:
 
 @dataclass(frozen=True, slots=True)
 class ResolvedReceiver:
-    """保存容错恢复后解析出的点号左侧接收者实体与类型。"""
+    """Hold the receiver entity and type resolved after fault-tolerant recovery."""
 
     module_target: HirModule | None
     expr_type: HirType | None
@@ -74,7 +74,7 @@ class ResolvedReceiver:
 
 @dataclass(frozen=True, slots=True)
 class CallCursorContext:
-    """描述光标所在的最内层未闭合函数或方法调用帧。"""
+    """Describe the innermost unclosed function or method call frame enclosing the cursor."""
 
     open_paren_line: int
     open_paren_col: int
@@ -134,7 +134,7 @@ def _is_inside_string_or_comment(line_prefix: str) -> bool:
 
 
 def detect_import_context(line_prefix: str) -> tuple[str, str, str] | None:
-    """识别 ``import <mod>`` 或 ``from <mod> import <sym>`` 上下文。"""
+    """Detect an ``import <mod>`` or ``from <mod> import <sym>`` completion context."""
 
     if _is_inside_string_or_comment(line_prefix):
         return None
@@ -197,7 +197,7 @@ def _extract_receiver_before_dot(line_text: str, dot_col: int) -> tuple[int, int
 
 
 def detect_dot_context(line_prefix: str) -> DotContext | None:
-    """识别光标前紧邻的 ``<receiver>.<member_prefix>`` 成员访问。"""
+    """Detect a ``<receiver>.<member_prefix>`` member access immediately before the cursor."""
 
     if _is_inside_string_or_comment(line_prefix):
         return None
@@ -236,7 +236,7 @@ def scan_enclosing_call(
     line_1based: int,
     col_0based: int,
 ) -> CallCursorContext | None:
-    """自光标向左回溯定位最内层未闭合调用 ``(``、接收者与顶层逗号计数。"""
+    """Scan backward from the cursor to find the innermost unclosed ``(``, receiver, and commas."""
 
     start_line_idx = min(max(line_1based - 1, 0), len(lines) - 1)
     first_line = lines[start_line_idx]
@@ -349,7 +349,7 @@ def best_index_for_incomplete_line(
     snap: DocumentSnapshot,
     line_1based: int,
 ) -> HirQueryIndex | None:
-    """在当前行存在半成品语法错误时，尝试以虚拟 ``pass`` 占位行恢复最新语义索引。"""
+    """Recover a fresh semantic index by replacing an incomplete cursor line with ``pass``."""
 
     if snap.hir_module is not None and snap.index is not None and not snap.has_syntax_error:
         return snap.index
@@ -421,7 +421,7 @@ def resolve_dot_receiver(
     dot_ctx: DotContext,
     strip_to_eol: bool = False,
 ) -> ResolvedReceiver | None:
-    """通过两阶段内存虚拟行修补与最近成功索引回退，解析点号左侧接收者类型。"""
+    """Resolve the dot receiver type via two-stage virtual line patching and fallback index."""
 
     line_idx = line_1based - 1
     if not (0 <= line_idx < len(snap.source_lines)):
@@ -429,7 +429,7 @@ def resolve_dot_receiver(
     orig_line = snap.source_lines[line_idx]
     tail_after_cursor = "" if strip_to_eol else orig_line[cursor_col:]
 
-    # 阶段 1：保留缩进与分支作用域，用 `<indent>(<receiver>)` 避免裸标识符被解析为变量声明
+    # Stage 1: preserve indent and branch scope; wrap in parens so bare idents are not var decls.
     indent = _leading_indent(orig_line)
     patched_1 = list(snap.source_lines)
     patched_1[line_idx] = f"{indent}({dot_ctx.receiver_text})"
@@ -445,7 +445,7 @@ def resolve_dot_receiver(
         if found_1 is not None:
             return found_1
 
-    # 阶段 2：剥离 `.<member_prefix>` 并补齐当前行未闭合括号
+    # Stage 2: strip `.<member_prefix>` and close any unclosed delimiters on the current line.
     patched_2 = list(snap.source_lines)
     prefix_before_dot = orig_line[: dot_ctx.dot_col]
     patched_2[line_idx] = (
@@ -478,7 +478,7 @@ def find_enclosing_function_and_class(
     idx: HirQueryIndex,
     line_1based: int,
 ) -> tuple[HirFunction | None, HirClass | None]:
-    """定位给定 1-based 行号所在的最内层用户函数与类声明。"""
+    """Locate the innermost user function and class declaration containing a 1-based line."""
 
     enclosing_cls: HirClass | None = None
     enclosing_fn: HirFunction | None = None
@@ -507,7 +507,7 @@ def find_enclosing_function_and_class(
 
 
 def collect_function_locals(func: HirFunction, max_line_1based: int) -> list[HirVarDecl]:
-    """遍历函数体语句收集在光标行及之前声明的用户局部变量。"""
+    """Walk a function body to collect user locals declared on or before the cursor line."""
 
     results: list[HirVarDecl] = []
     seen_names: set[str] = set()

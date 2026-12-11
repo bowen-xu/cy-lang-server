@@ -1,4 +1,4 @@
-"""Cy 语言服务器命令行启动入口。"""
+"""CLI entry point for the Cy language server."""
 
 from __future__ import annotations
 
@@ -10,10 +10,10 @@ from cy_lang_server.server import SERVER_NAME, SERVER_VERSION, create_language_s
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    """构建语言服务器命令行参数解析器。
+    """Build the CLI argument parser for the language server.
 
     Returns:
-        配置完成的命令行参数解析器。
+        Configured argument parser.
     """
     parser = argparse.ArgumentParser(prog=SERVER_NAME, description="Cy Language Server")
     _ = parser.add_argument(
@@ -44,13 +44,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """解析参数并启动语言服务器。
+    """Parse CLI arguments and start the language server.
 
     Args:
-        argv: 可选的命令行参数序列。
+        argv: Optional sequence of CLI arguments.
 
     Returns:
-        进程退出状态码。
+        Process exit status code.
     """
     args = build_arg_parser().parse_args(argv)
     server = create_language_server(compiler_root=args.compiler_root)

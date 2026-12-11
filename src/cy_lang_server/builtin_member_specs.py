@@ -1,4 +1,4 @@
-"""Cy 关键字、内建函数表以及容器/基础类型原生方法的补全与签名规格。"""
+"""Completion and signature specs for Cy keywords, builtins, and container/primitive methods."""
 
 from __future__ import annotations
 
@@ -143,7 +143,7 @@ CY_SPECIAL_CALL_FORMS: Final[dict[str, tuple[tuple[str, tuple[str, ...], str], .
 
 @dataclass(frozen=True, slots=True)
 class MethodSpec:
-    """描述容器或基础类型内建方法的补全与签名结构。"""
+    """Completion and signature specification for a builtin container or primitive method."""
 
     name: str
     params: tuple[str, ...]
@@ -151,7 +151,7 @@ class MethodSpec:
     doc: str = ""
 
     def signature_label(self, owner: str | None = None) -> str:
-        """返回带接收者限定的可读方法签名。"""
+        """Return a readable method signature qualified with an optional receiver."""
 
         prefix = f"{owner}.{self.name}" if owner else self.name
         return f"def {prefix}({', '.join(self.params)}) -> {self.return_type}"
@@ -162,7 +162,7 @@ def builtin_container_or_primitive_methods(
     *,
     is_cref: bool,
 ) -> list[MethodSpec]:
-    """按 Cy 语义分析器支持的精确内建成员列表返回容器或基础类型方法规格。"""
+    """Return builtin method specs for a container or primitive type supported by Cy semantics."""
 
     if isinstance(inner_type, HirListType):
         elem = format_cy_source_type(inner_type.inner)
@@ -233,7 +233,7 @@ def unwrap_receiver_type(
     raw_type: HirType,
     index: HirQueryIndex,
 ) -> tuple[HirType, bool, bool]:
-    """解包 ``ref``/``cref``/``vref`` 及类型别名，返回 ``(inner_type, is_cref, is_vref)``。"""
+    """Unwrap ``ref``/``cref``/``vref`` and type aliases into ``(inner_type, is_cref, is_vref)``."""
 
     is_cref = isinstance(raw_type, HirCrefType)
     is_vref = isinstance(raw_type, HirVrefType)

@@ -1,4 +1,4 @@
-"""HIR 声明身份归一、可读签名格式化、悬停 Markdown 与大纲符号视图转换。"""
+"""HIR declaration normalization, signature formatting, hover Markdown, and outline views."""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ def format_function_signature(
     *,
     owner_name: str | None = None,
 ) -> str:
-    """将 ``HirFunction`` 或 ``HirProtocolMethod`` 格式化为可读 Cy 函数签名。"""
+    """Format a ``HirFunction`` or ``HirProtocolMethod`` as a readable Cy signature."""
 
     raw_name = (
         func.symbol_identity.source_name
@@ -79,7 +79,7 @@ def format_function_signature(
 
 
 def origin_template_function(func: HirFunction) -> HirFunction | None:
-    """若 ``HirFunction`` 为特化实例或接口封闭槽，则返回其原始模板函数。"""
+    """Return the original template function if ``func`` is a specialization or protocol thunk."""
 
     if func.specialization.interface_slot is not None:
         return func.specialization.interface_slot.template
@@ -91,7 +91,7 @@ def origin_template_function(func: HirFunction) -> HirFunction | None:
 
 
 def is_specialized_function_instance(func: HirFunction) -> bool:
-    """判断 ``HirFunction`` 是否为编译期克隆出的特化实例。"""
+    """Return whether ``func`` is a compiler-cloned specialized function instance."""
 
     if func.specialization.interface_slot is not None:
         return True
@@ -99,7 +99,7 @@ def is_specialized_function_instance(func: HirFunction) -> bool:
 
 
 def canonical_declaration(node: HirNode) -> HirNode:
-    """将参数包装、变量重定义或特化实例函数收敛至原始声明节点。"""
+    """Normalize parameter wrappers, variable redeclarations, or specializations to their origin."""
 
     current = node
     seen: set[int] = set()
@@ -133,7 +133,7 @@ def token_kind_for_target(
     owner_of_member_id: Mapping[int, str],
     is_member: bool = False,
 ) -> tuple[str, tuple[str, ...]]:
-    """根据声明节点类别确定 LSP 语义着色 Token 类型与修饰位名称。"""
+    """Determine the LSP semantic token type and modifier names for a declaration node."""
 
     mods: list[str] = []
     if target.provenance.builtin_module is not None:
@@ -178,7 +178,7 @@ def format_hover_markdown(
     owner_of_member_id: Mapping[int, str],
     functions_by_name: Mapping[str, Sequence[HirFunction]],
 ) -> str:
-    """为命中符号构造带重载提示与流敏感收窄说明的 Markdown 悬停文本。"""
+    """Build hover Markdown with overload hints and flow-sensitive narrowing details."""
 
     if isinstance(target, HirFunction):
         owner = owner_of_member_id.get(id(canonical)) or target.symbol_identity.owner_name
@@ -247,7 +247,7 @@ def declaration_location(
     target_path: str,
     builtins_dir: Path,
 ) -> tuple[str | None, SourceSpan | None]:
-    """定位声明节点的权威源文件路径与源码区间（支持跨模块与 ``builtins/*.cy``）。"""
+    """Locate the canonical source file path and span for a declaration (including builtins)."""
 
     if isinstance(decl, HirModule) and decl.source_path:
         top = SourceSpan(
@@ -305,7 +305,7 @@ def decl_to_document_symbol(
     source_lines: Sequence[str],
     owner_of_member_id: Mapping[int, str],
 ) -> lsp_types.DocumentSymbol | None:
-    """将单个顶层或成员 HIR 声明递归转换为 LSP ``DocumentSymbol`` 节点。"""
+    """Recursively convert a top-level or member HIR declaration to an LSP ``DocumentSymbol``."""
 
     if decl.span is None or decl.span.is_synthetic:
         return None

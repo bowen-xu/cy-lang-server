@@ -1,4 +1,4 @@
-"""Cy 语言服务器实例定义与核心 LSP 协议特性注册入口。"""
+"""Cy language server class and core LSP feature registrations."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ SERVER_VERSION: Final[str] = "0.1.0"
 
 
 class CyLanguageServer(LanguageServer):
-    """封装 Cy 语言服务器会话状态、内存 overlay 分析器与工作区上下文。"""
+    """Encapsulate Cy language server session state, overlay analyzer, and workspace context."""
 
     compiler_root: Path | None
     analyzer: WorkspaceDocumentAnalyzer
@@ -50,7 +50,7 @@ class CyLanguageServer(LanguageServer):
         self.analyzer = WorkspaceDocumentAnalyzer(compiler_root=compiler_root)
 
     def publish_snapshot_diagnostics(self, snapshot: DocumentSnapshot) -> None:
-        """在活跃协议传输通道就绪时向客户端推送 ``publishDiagnostics``。"""
+        """Publish ``publishDiagnostics`` to the client when the active transport is ready."""
 
         try:
             self.text_document_publish_diagnostics(
@@ -60,7 +60,7 @@ class CyLanguageServer(LanguageServer):
                 )
             )
         except RuntimeError:
-            # 进程内直接单元测试调用未启动底层 JSON-RPC transport 时允许跳过推送。
+            # Allow skipping publication in direct unit tests without a JSON-RPC transport.
             return
 
 
@@ -82,7 +82,7 @@ def _apply_client_settings(server: CyLanguageServer, raw_settings: object) -> No
 
 
 def create_language_server(*, compiler_root: Path | None = None) -> CyLanguageServer:
-    """创建并注册核心 LSP 语言服务的 ``CyLanguageServer`` 实例。"""
+    """Create a ``CyLanguageServer`` instance with core LSP features registered."""
 
     server = CyLanguageServer(compiler_root=compiler_root)
 

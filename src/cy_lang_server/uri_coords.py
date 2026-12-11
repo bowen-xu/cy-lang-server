@@ -1,4 +1,4 @@
-"""LSP URI 路径解析与 SourceSpan (Unicode 码点) <-> LSP UTF-16 坐标纯函数转换。"""
+"""Pure helpers for LSP URI paths and SourceSpan (Unicode code point) <-> UTF-16 coordinates."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ __all__: list[str] = [
 
 
 def uri_to_path(uri: str) -> Path:
-    """将 ``file://`` URI 或本地路径字符串规范化为绝对 ``Path``。"""
+    """Normalize a ``file://`` URI or local path string to an absolute ``Path``."""
 
     if uri.startswith("file://"):
         parsed = urlparse(uri)
@@ -37,7 +37,7 @@ def uri_to_path(uri: str) -> Path:
 
 
 def path_to_uri(path: str | Path) -> str:
-    """将本地文件路径转换为标准 ``file://`` URI。"""
+    """Convert a local filesystem path to a standard ``file://`` URI."""
 
     return Path(os.path.abspath(str(path))).as_uri()
 
@@ -46,7 +46,7 @@ def lsp_position_to_source_position(
     position: lsp_types.Position,
     source_lines: Sequence[str],
 ) -> SourcePosition:
-    """将 0-based UTF-16 LSP 坐标转换为 1-based 行 + 0-based Unicode 码点列坐标。"""
+    """Convert a 0-based UTF-16 LSP position to a 1-based line and 0-based code-point column."""
 
     line_idx = max(0, position.line)
     line_text = source_lines[line_idx] if line_idx < len(source_lines) else ""
@@ -58,7 +58,7 @@ def source_span_to_lsp_range(
     span: SourceSpan | None,
     source_lines: Sequence[str],
 ) -> lsp_types.Range:
-    """将编译器 ``SourceSpan`` 转换为 0-based UTF-16 ``lsp_types.Range``。"""
+    """Convert a compiler ``SourceSpan`` to a 0-based UTF-16 ``lsp_types.Range``."""
 
     if span is None or span.is_synthetic or span.start.line <= 0:
         zero = lsp_types.Position(line=0, character=0)
@@ -89,7 +89,7 @@ def source_span_to_lsp_location(
     span: SourceSpan | None,
     source_lines: Sequence[str] | None = None,
 ) -> lsp_types.Location:
-    """将目标文件路径与 ``SourceSpan`` 转换为 ``lsp_types.Location``。"""
+    """Convert a target file path and ``SourceSpan`` to an ``lsp_types.Location``."""
 
     resolved = Path(os.path.abspath(str(target_path)))
     lines = source_lines
@@ -108,7 +108,7 @@ def compiler_diagnostic_to_lsp(
     diag: CompilerDiagnostic,
     source_lines: Sequence[str],
 ) -> lsp_types.Diagnostic:
-    """将 ``CompilerDiagnostic`` 映射为编辑器 ``lsp_types.Diagnostic``。"""
+    """Map a ``CompilerDiagnostic`` to an editor ``lsp_types.Diagnostic``."""
 
     severity_map: dict[str, lsp_types.DiagnosticSeverity] = {
         "error": lsp_types.DiagnosticSeverity.Error,

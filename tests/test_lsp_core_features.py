@@ -1,4 +1,4 @@
-"""Cy LSP 查询索引层与核心协议服务（多错误诊断、悬停收窄、跨模块跳转、引用、大纲）快速单测。"""
+"""Unit tests for Cy LSP query index, diagnostics, hover narrowing, definition, and outline."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ def _repo_root() -> Path:
 
 
 def test_multi_error_diagnostics_and_memory_overlay(tmp_path: Path) -> None:
-    """未落盘内存文档中同时存在多个独立语义错误时，应一次性收集全部诊断并继续分析其余函数。"""
+    """Multiple semantic errors in an unsaved overlay should all be reported without halting."""
 
     analyzer = WorkspaceDocumentAnalyzer(compiler_root=_repo_root())
     virtual_file = tmp_path / "unsaved_editor.cy"
@@ -44,7 +44,7 @@ def healthy(v: int64) -> int64:
     assert len(snap.diagnostics) >= 2
     messages = "\n".join(d.message for d in snap.diagnostics)
     assert "missing_symbol_a" in messages
-    # healthy 函数在前面存在错误时仍然完成了类型推导！
+    # The healthy function still completes type inference despite earlier errors.
     assert snap.index is not None
     hover = snap.index.hover_at(10, 5)
     assert hover is not None
@@ -55,7 +55,7 @@ def healthy(v: int64) -> int64:
 def test_hover_narrowing_overload_cross_module_definition_and_references(
     tmp_path: Path,
 ) -> None:
-    """验证跨模块跳转定义、重载签名悬停、isinstance 分支收窄类型、引用查找与大纲。"""
+    """Verify cross-module definition, overload hover, isinstance narrowing, refs, and outline."""
 
     helper_file = tmp_path / "geom.cy"
     _ = helper_file.write_text(
@@ -101,16 +101,16 @@ def check(item: variant[int64, str]) -> int64:
     assert snap.index is not None
     idx = snap.index
 
-    # 1. 跨模块跳转定义：第 10 行 Vector(3, 4) -> 跳到 geom.cy 的 class Vector (或 __init__)
+    # 1. Cross-module definition: line 10 Vector(3, 4) -> geom.cy class Vector (or __init__).
     vec_def = idx.definition_at(10, 12)
     assert vec_def is not None
     assert uri_to_path(vec_def.uri) == helper_file.resolve()
 
-    # 2. 方法调用跳转定义与悬停：第 11 行 vec.norm1() -> geom.cy 第 9 行 def norm1
+    # 2. Method call definition and hover: line 11 vec.norm1() -> geom.cy line 9 def norm1.
     norm_def = idx.definition_at(11, 15)
     assert norm_def is not None
     assert uri_to_path(norm_def.uri) == helper_file.resolve()
-    assert norm_def.range.start.line == 8  # 0-based line 8 == 第 9 行
+    assert norm_def.range.start.line == 8  # 0-based line 8 == 1-based line 9
 
     norm_hover = idx.hover_at(11, 15)
     assert norm_hover is not None
@@ -118,30 +118,30 @@ def check(item: variant[int64, str]) -> int64:
         lsp_types.MarkupContent, norm_hover.contents
     ).value
 
-    # 3. 重载精准解析：第 12 行 combine("abc") -> 命中第二个重载 def combine(a: str) (第 6 行)
+    # 3. Exact overload resolution: line 12 combine("abc") -> 2nd overload def combine(a: str).
     comb_def = idx.definition_at(12, 11)
     assert comb_def is not None
-    assert comb_def.range.start.line == 5  # 0-based line 5 == 第 6 行
+    assert comb_def.range.start.line == 5  # 0-based line 5 == 1-based line 6
     comb_hover = idx.hover_at(12, 11)
     assert comb_hover is not None
     comb_md = cast(lsp_types.MarkupContent, comb_hover.contents).value
     assert "def combine(a: str) -> int64" in comb_md
     assert "Resolved overload" in comb_md
 
-    # 4. isinstance 分支内流敏感收窄悬停：第 14 行 len(item) 中的 item 应显示 str 并注明收窄来源！
+    # 4. Flow-sensitive narrowing hover in isinstance branch: line 14 item should show str.
     narrow_hover = idx.hover_at(14, 21)
     assert narrow_hover is not None
     narrow_md = cast(lsp_types.MarkupContent, narrow_hover.contents).value
     assert "(parameter) item: str" in narrow_md
     assert "Narrowed from" in narrow_md
 
-    # 5. 引用查找：第 11 行 n1（声明 + 2 处使用 = 3 处位置）
+    # 5. References: line 11 n1 (declaration + 2 uses = 3 locations).
     n1_refs = idx.references_at(11, 5, include_declaration=True)
     assert len(n1_refs) == 3
     n1_refs_no_decl = idx.references_at(11, 5, include_declaration=False)
     assert len(n1_refs_no_decl) == 2
 
-    # 6. 文档大纲与语义 Token
+    # 6. Document outline and semantic tokens.
     symbols = idx.document_symbols()
     sym_names = [s.name for s in symbols]
     assert sym_names.count("combine") == 2
@@ -153,7 +153,7 @@ def check(item: variant[int64, str]) -> int64:
 
 
 def test_stdio_lsp_end_to_end_hover_and_diagnostics(tmp_path: Path) -> None:
-    """通过真实 ``python -m cy_lang_server --stdio`` 子进程验证 didOpen 诊断推送与 hover 请求。"""
+    """Verify didOpen diagnostics and hover via a real ``python -m cy_lang_server --stdio`` run."""
 
     lsp_root = Path(__file__).resolve().parents[1]
     repo_root = lsp_root.parent
@@ -219,7 +219,7 @@ def test_stdio_lsp_end_to_end_hover_and_diagnostics(tmp_path: Path) -> None:
     )
     assert completed.returncode == 0, completed.stderr.decode("utf-8", errors="replace")
 
-    # 解析所有返回帧
+    # Parse all returned frames.
     raw_out = completed.stdout
     offset = 0
     frames: list[dict[str, object]] = []

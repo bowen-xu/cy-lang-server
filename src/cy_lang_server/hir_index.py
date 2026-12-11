@@ -1,4 +1,4 @@
-"""纯粹位于 ``lsp/`` 侧的 HIR 反向位置索引、符号引用表与语义高亮构建器。"""
+"""LSP-side reverse source-span index, symbol reference table, and semantic token builder."""
 
 from __future__ import annotations
 
@@ -122,7 +122,7 @@ _NON_TREE_FIELD_NAMES: Final[frozenset[str]] = frozenset(
 
 @dataclass(frozen=True, slots=True)
 class _SpanRecord:
-    """记录单个源码区间对应的节点及其自内向外的祖先链。"""
+    """Record an HIR node for a source span together with its inner-to-outer ancestor chain."""
 
     span: SourceSpan
     node: HirNode
@@ -131,7 +131,7 @@ class _SpanRecord:
 
 @dataclass(frozen=True, slots=True)
 class ResolvedSymbolInfo:
-    """描述光标命中符号的声明目标、可读悬停 Markdown 与精确源码区间。"""
+    """Describe a resolved symbol's declaration target, hover Markdown, and exact source span."""
 
     canonical_target: HirNode | None
     hover_markdown: str
@@ -141,7 +141,7 @@ class ResolvedSymbolInfo:
 
 
 class HirQueryIndex:
-    """提供对单份已解析 ``HirModule`` 的坐标查询、跳转、引用、大纲与语义高亮服务。"""
+    """Provide coordinate lookup, definition, refs, outline, and tokens for a ``HirModule``."""
 
     target_path: str
     source_lines: tuple[str, ...]
@@ -179,27 +179,27 @@ class HirQueryIndex:
         self._build()
 
     def classes_by_name(self) -> dict[str, HirClass]:
-        """返回模块可见的全部 ``HirClass`` 映射（供补全/签名提示复用）。"""
+        """Return all module-visible ``HirClass`` definitions (for completion/signatureHelp)."""
 
         return self._classes_by_name
 
     def protocols_by_name(self) -> dict[str, HirProtocol]:
-        """返回模块可见的全部 ``HirProtocol`` 映射。"""
+        """Return all module-visible ``HirProtocol`` definitions."""
 
         return self._protocols_by_name
 
     def functions_by_name(self) -> dict[str, list[HirFunction]]:
-        """返回按源码函数名分组的重载候选列表。"""
+        """Return overload candidate lists grouped by source function name."""
 
         return self._functions_by_name
 
     def type_aliases_by_name(self) -> dict[str, HirTypeAlias]:
-        """返回模块可见的全部 ``HirTypeAlias`` 映射。"""
+        """Return all module-visible ``HirTypeAlias`` definitions."""
 
         return self._type_aliases_by_name
 
     def node_chain_at(self, line: int, column: int) -> tuple[HirNode, ...]:
-        """返回覆盖 ``(1-based line, 0-based unicode col)`` 的最内层节点及外层祖先链。"""
+        """Return the innermost node and ancestors covering ``(1-based line, 0-based col)``."""
 
         matches = [rec for rec in self._records if rec.span.contains(line, column)]
         if not matches and column > 0:
@@ -210,7 +210,7 @@ class HirQueryIndex:
         return (best.node, *best.ancestors)
 
     def resolve_symbol_at(self, line: int, column: int) -> ResolvedSymbolInfo | None:
-        """解析指定光标坐标处的符号悬停描述与定义跳转位置。"""
+        """Resolve hover description and definition location for the symbol at a cursor position."""
 
         for probe_col in (column, column - 1 if column > 0 else column):
             chain = self.node_chain_at(line, probe_col)
@@ -222,7 +222,7 @@ class HirQueryIndex:
         return None
 
     def hover_at(self, line: int, column: int) -> lsp_types.Hover | None:
-        """构造光标处的 LSP ``Hover`` 响应。"""
+        """Build an LSP ``Hover`` response for the symbol at the cursor."""
 
         info = self.resolve_symbol_at(line, column)
         if info is None:
@@ -236,7 +236,7 @@ class HirQueryIndex:
         )
 
     def definition_at(self, line: int, column: int) -> lsp_types.Location | None:
-        """构造光标处的 LSP ``Location`` 定义跳转响应。"""
+        """Build an LSP ``Location`` go-to-definition response for the cursor."""
 
         info = self.resolve_symbol_at(line, column)
         if info is None or not info.definition_path or info.definition_span is None:
@@ -259,7 +259,7 @@ class HirQueryIndex:
         *,
         include_declaration: bool = True,
     ) -> list[lsp_types.Location]:
-        """返回光标处符号在已加载模块图中的全部引用（与可选声明）位置列表。"""
+        """Return all reference (and optional declaration) locations in the loaded module graph."""
 
         info = self.resolve_symbol_at(line, column)
         if info is None or info.canonical_target is None:
@@ -298,7 +298,7 @@ class HirQueryIndex:
         return locations
 
     def document_symbols(self) -> list[lsp_types.DocumentSymbol]:
-        """提取当前文档的层级化大纲符号（Class / Protocol / Function / Variable）。"""
+        """Extract hierarchical document outline symbols (Class, Protocol, Function, Var)."""
 
         symbols: list[lsp_types.DocumentSymbol] = []
         seen_spans: set[tuple[str, SourceSpan]] = set()
@@ -323,7 +323,7 @@ class HirQueryIndex:
         return symbols
 
     def semantic_tokens(self) -> lsp_types.SemanticTokens:
-        """按 LSP 规范生成排序去重后的增量编码 ``SemanticTokens``。"""
+        """Generate sorted, deduplicated delta-encoded ``SemanticTokens`` per the LSP spec."""
 
         ordered = sorted(set(self._semantic_tokens_raw), key=lambda t: (t[0], t[1]))
         data: list[int] = []
@@ -926,7 +926,7 @@ def build_hir_query_index(
     hir_module: HirModule,
     builtins_dir: Path,
 ) -> HirQueryIndex:
-    """为目标模块构造一份不可变源码视图上的 ``HirQueryIndex``。"""
+    """Build a ``HirQueryIndex`` over an immutable source view for the target module."""
 
     return HirQueryIndex(
         target_path=target_path,

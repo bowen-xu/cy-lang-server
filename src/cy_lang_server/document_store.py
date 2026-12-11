@@ -1,4 +1,4 @@
-"""管理未保存文档的内存 overlay、两级 SHA-256 HIR 缓存与可选 TypeFlow 静态诊断。"""
+"""In-memory document overlay, two-level SHA-256 HIR cache, and optional TypeFlow diagnostics."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ __all__: list[str] = [
 
 @dataclass(frozen=True, slots=True)
 class DocumentSnapshot:
-    """封装单次文档分析产出的源码行、语义 HIR、反向查询索引与 LSP 诊断列表。"""
+    """Hold source lines, HIR, reverse query index, and LSP diagnostics for a snapshot."""
 
     uri: str
     path: Path
@@ -39,7 +39,7 @@ class DocumentSnapshot:
 
 
 class WorkspaceDocumentAnalyzer:
-    """负责工作区内存文档覆盖层（overlay）与跨模块两级语义缓存调度。"""
+    """Manage workspace in-memory document overlays and two-level cross-module semantic caches."""
 
     compiler_root: Path
     builtins_dir: Path
@@ -74,12 +74,12 @@ class WorkspaceDocumentAnalyzer:
         self._last_good_index = {}
 
     def set_workspace_roots(self, roots: list[Path]) -> None:
-        """登记客户端初始化提供的工作区根目录，用于跨目录 ``import`` 搜索。"""
+        """Register client workspace root paths for cross-directory ``import`` lookup."""
 
         self.workspace_roots = [r.resolve() for r in roots]
 
     def open_or_update_document(self, uri: str, text: str) -> DocumentSnapshot:
-        """写入未保存内存文本并立即执行增量前端分析。"""
+        """Store unsaved in-memory text and run incremental frontend analysis immediately."""
 
         doc_path = uri_to_path(uri)
         abs_key = str(doc_path)
@@ -87,14 +87,14 @@ class WorkspaceDocumentAnalyzer:
         return self.analyze_uri(uri)
 
     def close_document(self, uri: str) -> None:
-        """移除关闭文档的内存 overlay，回退至磁盘文件视图。"""
+        """Remove the in-memory overlay for a closed document and fall back to disk."""
 
         abs_key = str(uri_to_path(uri))
         _ = self._overlays.pop(abs_key, None)
         _ = self._snapshot_cache.pop(abs_key, None)
 
     def current_text(self, uri: str) -> str:
-        """读取指定 URI 的当前活跃源码文本（优先返回内存 overlay）。"""
+        """Return the active source text for a URI, preferring the in-memory overlay."""
 
         doc_path = uri_to_path(uri)
         abs_key = str(doc_path)
@@ -106,7 +106,7 @@ class WorkspaceDocumentAnalyzer:
             return ""
 
     def last_good_index_for(self, uri: str) -> HirQueryIndex | None:
-        """返回该文档最近一次成功构建的 ``HirQueryIndex``（供输入期半成品语法兜底）。"""
+        """Return the last successfully built ``HirQueryIndex`` for incomplete-edit fallback."""
 
         abs_key = str(uri_to_path(uri))
         cached = self._last_good_index.get(abs_key)
@@ -117,7 +117,7 @@ class WorkspaceDocumentAnalyzer:
         uri: str,
         virtual_text: str,
     ) -> tuple[HirModule | None, HirQueryIndex | None]:
-        """在不污染正式诊断缓存的前提下，分析内存修补后的虚拟源码副本（供容错补全使用）。"""
+        """Analyze a patched virtual source copy for completion without polluting diagnostics."""
 
         doc_path = uri_to_path(uri)
         abs_key = str(doc_path)
@@ -154,7 +154,7 @@ class WorkspaceDocumentAnalyzer:
         *,
         include_typeflow: bool = False,
     ) -> DocumentSnapshot:
-        """对指定 URI 执行带两级摘要缓存的前端多错误分析与反向索引构建。"""
+        """Run cached multi-error frontend analysis and build a reverse query index for a URI."""
 
         doc_path = uri_to_path(uri)
         abs_key = str(doc_path)
@@ -240,7 +240,7 @@ class WorkspaceDocumentAnalyzer:
         hir_module: HirModule,
         lines: tuple[str, ...],
     ) -> list[lsp_types.Diagnostic]:
-        """在启用 ``cy.analysis.typeflowDiagnostics`` 时运行非侵入式 TypeFlow 静态审计。"""
+        """Run TypeFlow static audit when ``cy.analysis.typeflowDiagnostics`` is enabled."""
 
         from cyc.hir.nodes import HirFunction
         from typeflow.cy_bridge import CyTypeFlowBridgeError, run_cy_typeflow_return_gate
@@ -295,7 +295,7 @@ class WorkspaceDocumentAnalyzer:
         return extra
 
     def search_paths_for(self, doc_path: Path) -> list[str]:
-        """返回指定文档对应的模块搜索路径列表（当前目录、工作区根目录与编译器根目录）。"""
+        """Return module search paths for a document (doc dir, workspace roots, compiler root)."""
 
         paths: list[str] = [str(doc_path.parent)]
         for root in self.workspace_roots:
@@ -312,7 +312,7 @@ class WorkspaceDocumentAnalyzer:
         doc_path: Path,
         module_name: str,
     ) -> HirModule | None:
-        """按模块名定位并加载被导入模块语义 HIR（供未写完的 ``from m import`` 补全使用）。"""
+        """Locate and load an imported module's HIR for incomplete ``from m import`` completion."""
 
         rel_parts = module_name.split(".")
         rel_file = Path(*rel_parts).with_suffix(".cy")

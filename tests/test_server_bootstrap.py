@@ -1,4 +1,4 @@
-"""语言服务器基础启动与协议握手单测。"""
+"""Unit tests for language server startup and protocol handshake."""
 
 from __future__ import annotations
 

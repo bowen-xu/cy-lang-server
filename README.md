@@ -1,3 +1,5 @@
+> **Language**: **English** · [简体中文](README.zh-CN.md)
+
 # cy-lang-server
 
 Language Server Protocol (LSP) implementation for the [Cy programming language](https://github.com/bowen-xu/cy-lang).

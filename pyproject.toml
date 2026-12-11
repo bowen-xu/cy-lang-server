@@ -8,10 +8,19 @@ version = "0.1.0"
 description = "Language Server Protocol implementation for the Cy programming language"
 readme = "README.md"
 requires-python = ">=3.14"
+license = { file = "LICENSE" }
+authors = [
+    { name = "Bowen Xu" },
+]
 dependencies = [
     "pygls>=3.0.0",
     "lsprotocol>=2025.0.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/bowen-xu/cy-lang-server"
+Repository = "https://github.com/bowen-xu/cy-lang-server.git"
+Issues = "https://github.com/bowen-xu/cy-lang-server/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]

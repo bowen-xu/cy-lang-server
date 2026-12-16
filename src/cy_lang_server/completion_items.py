@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from cyc.exceptions import BUILTIN_EXCEPTIONS
@@ -33,7 +33,6 @@ from cyc.hir.nodes import (
     HirVariantType,
 )
 from cyc.hir.semantic_analysis.call_contract import BUILTIN_CALL_NAMES
-from cyc.hir.type_identity import format_cy_source_type
 from lsprotocol import types as lsp_types
 
 from cy_lang_server.builtin_member_specs import (
@@ -49,6 +48,10 @@ from cy_lang_server.hir_index import (
     HirQueryIndex,
     format_function_signature,
     is_specialized_function_instance,
+)
+from cy_lang_server.hir_symbol_views import (
+    format_owner_display_name,
+    format_type_for_display,
 )
 from cy_lang_server.incomplete_recovery import (
     ResolvedReceiver,
@@ -160,11 +163,11 @@ def _export_decls_to_completion_items(
                 lsp_types.CompletionItem(
                     label=pub_name,
                     kind=lsp_types.CompletionItemKind.Struct,
-                    detail=f"type {decl.name} = {format_cy_source_type(decl.target_type)}",
+                    detail=f"type {decl.name} = {format_type_for_display(decl.target_type)}",
                 )
             )
         elif isinstance(decl, HirVarDecl):
-            v_type = format_cy_source_type(decl.resolved_type or decl.type_annotation)
+            v_type = format_type_for_display(decl.resolved_type or decl.type_annotation)
             items.append(
                 lsp_types.CompletionItem(
                     label=pub_name,
@@ -211,12 +214,13 @@ def complete_members_for_receiver(
         )
 
     items: list[lsp_types.CompletionItem] = []
+    classes_map = resolved.index.classes_by_name()
     if resolved.is_exception_binding or (
         resolved.expr_type is not None and is_exception_record_type(resolved.expr_type)
     ):
         for exc_field in EXCEPTION_RECORD_FIELDS:
             if _matches_prefix(exc_field.name, member_prefix):
-                f_type = format_cy_source_type(exc_field.type)
+                f_type = format_type_for_display(exc_field.type, classes_map)
                 items.append(
                     lsp_types.CompletionItem(
                         label=exc_field.name,
@@ -234,36 +238,17 @@ def complete_members_for_receiver(
     if isinstance(inner_type, HirTypeObjectType):
         target_inner = inner_type.inner
         if isinstance(target_inner, (HirUnresolvedType, HirGenericClassType)):
-            cls = resolved.index.classes_by_name().get(target_inner.name)
+            cls = classes_map.get(target_inner.name)
             if cls is not None:
                 return _complete_class_members(
                     cls=cls,
-                    classes_map=resolved.index.classes_by_name(),
+                    classes_map=classes_map,
                     member_prefix=member_prefix,
                     is_cref=False,
                     is_vref=False,
                     static_only=True,
                 )
         return []
-
-    if isinstance(inner_type, HirUnresolvedType) and inner_type.name == "slice":
-        for f_name, f_type in (
-            ("start", "int64"),
-            ("stop", "int64"),
-            ("step", "int64"),
-            ("has_start", "bool"),
-            ("has_stop", "bool"),
-            ("has_step", "bool"),
-        ):
-            if _matches_prefix(f_name, member_prefix):
-                items.append(
-                    lsp_types.CompletionItem(
-                        label=f_name,
-                        kind=lsp_types.CompletionItemKind.Field,
-                        detail=f"slice.{f_name}: {f_type}",
-                    )
-                )
-        return items
 
     if isinstance(inner_type, HirVariantType) and inner_type.members:
         branch_maps: list[dict[str, lsp_types.CompletionItem]] = []
@@ -282,11 +267,11 @@ def complete_members_for_receiver(
         return [branch_maps[0][k] for k in sorted(common_keys)]
 
     if isinstance(inner_type, (HirUnresolvedType, HirGenericClassType)):
-        cls = resolved.index.classes_by_name().get(inner_type.name)
+        cls = classes_map.get(inner_type.name)
         if cls is not None:
             return _complete_class_members(
                 cls=cls,
-                classes_map=resolved.index.classes_by_name(),
+                classes_map=classes_map,
                 member_prefix=member_prefix,
                 is_cref=is_cref,
                 is_vref=is_vref,
@@ -294,14 +279,18 @@ def complete_members_for_receiver(
             )
         proto = resolved.index.protocols_by_name().get(inner_type.name)
         if proto is not None:
-            return _complete_protocol_members(proto, member_prefix)
+            return _complete_protocol_members(proto, member_prefix, classes_map=classes_map)
 
     seen_methods: dict[str, list[MethodSpec]] = {}
-    for spec in builtin_container_or_primitive_methods(inner_type, is_cref=is_cref):
+    for spec in builtin_container_or_primitive_methods(
+        inner_type,
+        is_cref=is_cref,
+        classes=classes_map,
+    ):
         if _matches_prefix(spec.name, member_prefix):
             seen_methods.setdefault(spec.name, []).append(spec)
 
-    owner_label = format_cy_source_type(inner_type)
+    owner_label = format_type_for_display(inner_type, classes_map)
     for m_name, overloads in seen_methods.items():
         primary = overloads[0].signature_label(owner_label)
         suffix = f" (+{len(overloads) - 1} overloads)" if len(overloads) > 1 else ""
@@ -333,6 +322,7 @@ def _complete_class_members(
     items: list[lsp_types.CompletionItem] = []
     seen_fields: set[str] = set()
     method_groups: dict[str, list[HirFunction]] = {}
+    owner_display = format_owner_display_name(cls.name, classes_map) or cls.name
     lineage = class_hierarchy(cls, classes_map) or [cls]
 
     if not is_vref and not static_only:
@@ -352,11 +342,12 @@ def _complete_class_members(
             if fname.startswith("__") and not member_prefix.startswith("_"):
                 continue
             seen_fields.add(fname)
+            f_display = format_type_for_display(ftype, classes_map)
             items.append(
                 lsp_types.CompletionItem(
                     label=fname,
                     kind=lsp_types.CompletionItemKind.Field,
-                    detail=f"{cls.name}.{fname}: {format_cy_source_type(ftype)}",
+                    detail=f"{owner_display}.{fname}: {f_display}",
                 )
             )
 
@@ -384,10 +375,13 @@ def _complete_class_members(
                 bucket.append(member)
 
     for m_name, overloads in method_groups.items():
-        primary = format_function_signature(overloads[0], owner_name=cls.name)
+        primary = format_function_signature(
+            overloads[0], owner_name=owner_display, classes=classes_map
+        )
         suffix = f" (+{len(overloads) - 1} overloads)" if len(overloads) > 1 else ""
         doc_lines = "\n".join(
-            format_function_signature(fn, owner_name=cls.name) for fn in overloads
+            format_function_signature(fn, owner_name=owner_display, classes=classes_map)
+            for fn in overloads
         )
         items.append(
             lsp_types.CompletionItem(
@@ -406,6 +400,8 @@ def _complete_class_members(
 def _complete_protocol_members(
     proto: HirProtocol,
     member_prefix: str,
+    *,
+    classes_map: Mapping[str, HirClass] | None = None,
 ) -> list[lsp_types.CompletionItem]:
     items: list[lsp_types.CompletionItem] = []
     grouped: dict[str, list[HirProtocolMethod]] = {}
@@ -413,7 +409,9 @@ def _complete_protocol_members(
         if _matches_prefix(pm.name, member_prefix):
             grouped.setdefault(pm.name, []).append(pm)
     for m_name, overloads in grouped.items():
-        primary = format_function_signature(overloads[0], owner_name=proto.name)
+        primary = format_function_signature(
+            overloads[0], owner_name=proto.name, classes=classes_map
+        )
         suffix = f" (+{len(overloads) - 1} overloads)" if len(overloads) > 1 else ""
         items.append(
             lsp_types.CompletionItem(
@@ -442,6 +440,7 @@ def complete_lexical_scope(
             items.append(item)
 
     if index is not None:
+        classes_map = index.classes_by_name()
         enclosing_fn, enclosing_cls = find_enclosing_function_and_class(index, line_1based)
         if enclosing_fn is not None:
             for param in enclosing_fn.params:
@@ -450,7 +449,10 @@ def complete_lexical_scope(
                     lsp_types.CompletionItem(
                         label=param.name,
                         kind=lsp_types.CompletionItemKind.Variable,
-                        detail=f"(parameter) {param.name}: {format_cy_source_type(p_type)}",
+                        detail=(
+                            f"(parameter) {param.name}: "
+                            f"{format_type_for_display(p_type, classes_map)}"
+                        ),
                         sort_text=f"0_{param.name}",
                     )
                 )
@@ -460,7 +462,10 @@ def complete_lexical_scope(
                     lsp_types.CompletionItem(
                         label=local_var.name,
                         kind=lsp_types.CompletionItemKind.Variable,
-                        detail=f"(local) {local_var.name}: {format_cy_source_type(v_type)}",
+                        detail=(
+                            f"(local) {local_var.name}: "
+                            f"{format_type_for_display(v_type, classes_map)}"
+                        ),
                         sort_text=f"0_{local_var.name}",
                     )
                 )
@@ -470,7 +475,10 @@ def complete_lexical_scope(
                     lsp_types.CompletionItem(
                         label=fname,
                         kind=lsp_types.CompletionItemKind.Field,
-                        detail=f"{enclosing_cls.name}.{fname}: {format_cy_source_type(ftype)}",
+                        detail=(
+                            f"{enclosing_cls.name}.{fname}: "
+                            f"{format_type_for_display(ftype, classes_map)}"
+                        ),
                         sort_text=f"0_{fname}",
                     )
                 )
@@ -503,7 +511,7 @@ def complete_lexical_scope(
                 fn_name.startswith("__") and not ident_prefix.startswith("_")
             ):
                 continue
-            primary = format_function_signature(free_overloads[0])
+            primary = format_function_signature(free_overloads[0], classes=classes_map)
             suffix = (
                 f" (+{len(free_overloads) - 1} overloads)"
                 if len(free_overloads) > 1
@@ -518,7 +526,7 @@ def complete_lexical_scope(
                 )
             )
 
-        for cls_name, cls in index.classes_by_name().items():
+        for cls_name, cls in classes_map.items():
             if not cls.is_generic_class_instance:
                 _add(
                     lsp_types.CompletionItem(
@@ -544,7 +552,10 @@ def complete_lexical_scope(
                 lsp_types.CompletionItem(
                     label=alias_name,
                     kind=lsp_types.CompletionItemKind.Struct,
-                    detail=f"type {alias_name} = {format_cy_source_type(alias_decl.target_type)}",
+                    detail=(
+                        f"type {alias_name} = "
+                        f"{format_type_for_display(alias_decl.target_type, classes_map)}"
+                    ),
                     sort_text=f"1_{alias_name}",
                 )
             )
@@ -556,7 +567,7 @@ def complete_lexical_scope(
                     lsp_types.CompletionItem(
                         label=decl.name,
                         kind=lsp_types.CompletionItemKind.Variable,
-                        detail=f"{decl.name}: {format_cy_source_type(v_type)}",
+                        detail=f"{decl.name}: {format_type_for_display(v_type, classes_map)}",
                         sort_text=f"1_{decl.name}",
                     )
                 )

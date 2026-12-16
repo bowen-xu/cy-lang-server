@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from cyc.hir.nodes import HirArrayType, HirPrimitiveType, HirTupleType, PrimitiveKind
 from lsprotocol import types as lsp_types
 
 from cy_lang_server import (
@@ -14,6 +15,10 @@ from cy_lang_server import (
     path_to_uri,
     provide_completions,
     provide_signature_help,
+)
+from cy_lang_server.builtin_member_specs import (
+    CY_BUILTIN_TYPES,
+    builtin_container_or_primitive_methods,
 )
 
 
@@ -251,6 +256,143 @@ def work(input_count: int64) -> None:
         ).items
     }
     assert "local_counter" in lex_labels
+
+
+def test_stdlib_container_str_slice_completions_and_signature_help(tmp_path: Path) -> None:
+    """Verify stdlib prelude class completion, cref filtering, and accurate signature help."""
+
+    # Stdlib prelude classes should not be duplicated in the builtin scalar/constructor table.
+    assert {"str", "list", "dict", "set", "slice"}.isdisjoint(CY_BUILTIN_TYPES)
+
+    # Language-level aggregates keep builtin `.contains()` specs; scalar primitives remain intact.
+    array_specs = builtin_container_or_primitive_methods(
+        HirArrayType(inner=HirPrimitiveType(PrimitiveKind.INT64), size=3),
+        is_cref=False,
+    )
+    assert [spec.signature_label("array[int64, 3]") for spec in array_specs] == [
+        "def array[int64, 3].contains(item: int64) -> bool"
+    ]
+    tuple_specs = builtin_container_or_primitive_methods(
+        HirTupleType(elements=[HirPrimitiveType(PrimitiveKind.INT64)]),
+        is_cref=True,
+    )
+    assert [spec.signature_label("tuple[int64]") for spec in tuple_specs] == [
+        "def tuple[int64].contains(item) -> bool"
+    ]
+
+    analyzer = WorkspaceDocumentAnalyzer(compiler_root=_repo_root())
+    doc_path = tmp_path / "stdlib_comp.cy"
+    uri = path_to_uri(doc_path)
+
+    base = """\
+def check_stdlib(
+    ro_nums: cref[list[int64]],
+    ro_scores: cref[dict[str, int64]],
+    ro_seen: cref[set[int64]],
+    arr: array[int64, 3],
+    tup: tuple[int64, str]
+) -> None:
+    nums: list[int64] = [1, 2, 3]
+    scores: dict[str, int64] = {"a": 1}
+    seen: set[int64] = {1, 2}
+    title: str = "hello"
+    sl: slice = slice(0, 2)
+"""
+    cursor_line = len(base.splitlines())
+
+    def _dot_items(expr: str) -> dict[str, lsp_types.CompletionItem]:
+        _ = analyzer.open_or_update_document(uri, base + f"    {expr}.\n")
+        comp = provide_completions(
+            analyzer,
+            uri,
+            lsp_types.Position(line=cursor_line, character=4 + len(expr) + 1),
+        )
+        return {item.label: item for item in comp.items}
+
+    # Mutable stdlib containers, str, and slice resolve directly from std.cylib HirClass defs.
+    nums_items = _dot_items("nums")
+    assert set(nums_items) == {"append", "contains"}
+    assert nums_items["append"].detail == "def list[int64].append(self, value: int64) -> None"
+
+    scores_items = _dot_items("scores")
+    assert set(scores_items) == {"contains", "remove", "values", "items"}
+    assert scores_items["remove"].detail == (
+        "def dict[str, int64].remove(self, key: cref[str]) -> bool"
+    )
+    assert scores_items["values"].detail == (
+        "def dict[str, int64].values(self) -> dict_values[str, int64]"
+    )
+
+    seen_items = _dot_items("seen")
+    assert set(seen_items) == {"add", "contains", "remove"}
+    assert seen_items["remove"].detail == (
+        "def set[int64].remove(self, elem: cref[int64]) -> bool"
+    )
+
+    str_items = _dot_items("title")
+    assert {
+        "byte_at",
+        "byte_slice",
+        "codepoint_at",
+        "codepoint_len",
+        "grapheme_len",
+    } <= set(str_items)
+
+    slice_items = _dot_items("sl")
+    assert set(slice_items) == {"start", "stop", "step", "has_start", "has_stop", "has_step"}
+
+    # Readonly cref receivers expose only @const methods from std.cylib classes.
+    assert set(_dot_items("ro_nums")) == {"contains"}
+    assert set(_dot_items("ro_scores")) == {"contains", "values", "items"}
+    assert set(_dot_items("ro_seen")) == {"contains"}
+
+    # Builtin array/tuple `.contains()` completion still works alongside stdlib classes.
+    assert set(_dot_items("arr")) == {"contains"}
+    assert set(_dot_items("tup")) == {"contains"}
+
+    # Signature help aligns with stdlib definitions (notably dict.remove/set.remove -> bool).
+    def _sig_labels(call_prefix: str) -> list[str]:
+        _ = analyzer.open_or_update_document(uri, base + f"    {call_prefix}\n")
+        sig_help = provide_signature_help(
+            analyzer,
+            uri,
+            lsp_types.Position(line=cursor_line, character=4 + len(call_prefix)),
+        )
+        assert sig_help is not None
+        return [sig.label for sig in sig_help.signatures]
+
+    assert _sig_labels("nums.append(") == ["def list[int64].append(value: int64) -> None"]
+    assert _sig_labels("scores.remove(") == [
+        "def dict[str, int64].remove(key: cref[str]) -> bool"
+    ]
+    assert _sig_labels("scores.values(") == [
+        "def dict[str, int64].values() -> dict_values[str, int64]"
+    ]
+    assert _sig_labels("seen.remove(") == [
+        "def set[int64].remove(elem: cref[int64]) -> bool"
+    ]
+    assert _sig_labels("seen.add(") == ["def set[int64].add(elem: cref[int64]) -> None"]
+    assert _sig_labels("title.byte_at(") == ["def str.byte_at(index: int64) -> uint8"]
+    assert _sig_labels("arr.contains(") == [
+        "def array[int64, 3].contains(item: int64) -> bool"
+    ]
+    assert _sig_labels("tup.contains(") == [
+        "def tuple[int64, str].contains(item) -> bool"
+    ]
+
+    # Lexical scope includes stdlib prelude classes once each, with Class kind and no duplicates.
+    _ = analyzer.open_or_update_document(uri, base + "    \n")
+    lex_comp = provide_completions(
+        analyzer,
+        uri,
+        lsp_types.Position(line=cursor_line, character=4),
+    )
+    all_labels = [item.label for item in lex_comp.items]
+    assert len(all_labels) == len(set(all_labels))
+    by_label = {item.label: item for item in lex_comp.items}
+    for std_name in ("str", "list", "dict", "set", "slice"):
+        assert std_name in by_label
+        assert by_label[std_name].kind == lsp_types.CompletionItemKind.Class
 
 
 def test_overload_and_method_signature_help(tmp_path: Path) -> None:

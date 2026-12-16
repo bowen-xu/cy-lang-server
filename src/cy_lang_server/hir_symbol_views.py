@@ -18,10 +18,11 @@ from cyc.hir.nodes import (
     HirProtocolMethod,
     HirType,
     HirTypeAlias,
+    HirUnresolvedType,
     HirVarDecl,
 )
 from cyc.hir.source_location import SourcePosition, SourceSpan
-from cyc.hir.type_identity import format_cy_source_type
+from cyc.hir.type_identity import format_cy_source_type, format_cy_source_type_with_classes
 from lsprotocol import types as lsp_types
 
 from cy_lang_server.uri_coords import source_span_to_lsp_range
@@ -32,16 +33,49 @@ __all__: list[str] = [
     "declaration_location",
     "format_function_signature",
     "format_hover_markdown",
+    "format_owner_display_name",
+    "format_type_for_display",
     "is_specialized_function_instance",
     "origin_template_function",
     "token_kind_for_target",
 ]
 
 
+def format_type_for_display(
+    hir_type: HirType | None,
+    classes: Mapping[str, HirClass] | None = None,
+) -> str:
+    """Format an HIR type for IDE display, expanding generic class instances to source syntax."""
+
+    if classes is not None:
+        return format_cy_source_type_with_classes(hir_type, classes)
+    return format_cy_source_type(hir_type)
+
+
+def format_owner_display_name(
+    owner_name: str | None,
+    classes: Mapping[str, HirClass] | None = None,
+) -> str | None:
+    """Format a class/protocol owner name using source generic syntax when instantiated."""
+
+    if not owner_name or classes is None:
+        return owner_name
+    cls = classes.get(owner_name)
+    if (
+        cls is not None
+        and cls.is_generic_class_instance
+        and cls.generic_class_template is not None
+        and cls.generic_type_args
+    ):
+        return format_cy_source_type_with_classes(HirUnresolvedType(name=owner_name), classes)
+    return owner_name
+
+
 def format_function_signature(
     func: HirFunction | HirProtocolMethod,
     *,
     owner_name: str | None = None,
+    classes: Mapping[str, HirClass] | None = None,
 ) -> str:
     """Format a ``HirFunction`` or ``HirProtocolMethod`` as a readable Cy signature."""
 
@@ -55,7 +89,8 @@ def format_function_signature(
         prefix_owner = func.symbol_identity.owner_name
     if prefix_owner is None and isinstance(func, HirProtocolMethod):
         prefix_owner = func.declaring_protocol_name
-    qualified = f"{prefix_owner}.{raw_name}" if prefix_owner else raw_name
+    display_owner = format_owner_display_name(prefix_owner, classes)
+    qualified = f"{display_owner}.{raw_name}" if display_owner else raw_name
 
     gparams = (
         f"[{', '.join(gp.name for gp in func.generic_params)}]"
@@ -65,16 +100,18 @@ def format_function_signature(
     param_texts: list[str] = []
     for idx, param in enumerate(func.params):
         star = "**" if param.is_kwargs else "*" if param.is_args else ""
-        if idx == 0 and param.name == "self" and prefix_owner:
+        if idx == 0 and param.name == "self" and display_owner:
             param_texts.append("self")
             continue
         p_type = param.resolved_type or param.type_annotation
         if p_type is not None:
-            param_texts.append(f"{star}{param.name}: {format_cy_source_type(p_type)}")
+            param_texts.append(
+                f"{star}{param.name}: {format_type_for_display(p_type, classes)}"
+            )
         else:
             param_texts.append(f"{star}{param.name}")
 
-    ret_text = format_cy_source_type(func.return_type)
+    ret_text = format_type_for_display(func.return_type, classes)
     return f"def {qualified}{gparams}({', '.join(param_texts)}) -> {ret_text}"
 
 
@@ -177,13 +214,14 @@ def format_hover_markdown(
     is_member: bool,
     owner_of_member_id: Mapping[int, str],
     functions_by_name: Mapping[str, Sequence[HirFunction]],
+    classes: Mapping[str, HirClass] | None = None,
 ) -> str:
     """Build hover Markdown with overload hints and flow-sensitive narrowing details."""
 
     if isinstance(target, HirFunction):
         owner = owner_of_member_id.get(id(canonical)) or target.symbol_identity.owner_name
         kind = "method" if (owner or is_member) else "function"
-        sig = format_function_signature(target, owner_name=owner)
+        sig = format_function_signature(target, owner_name=owner, classes=classes)
         base_name = target.symbol_identity.source_name or target.name
         overloads = functions_by_name.get(base_name, ())
         extra = ""
@@ -192,28 +230,39 @@ def format_hover_markdown(
         return f"```cy\n({kind}) {sig}\n```{extra}"
     if isinstance(canonical, HirProtocolMethod):
         owner = owner_of_member_id.get(id(canonical)) or canonical.declaring_protocol_name
-        sig = format_function_signature(canonical, owner_name=owner)
+        sig = format_function_signature(canonical, owner_name=owner, classes=classes)
         return f"```cy\n(protocol method) {sig}\n```"
     if isinstance(canonical, HirClass):
+        display_name = format_owner_display_name(canonical.name, classes) or canonical.name
+        gparams = (
+            f"[{', '.join(gp.name for gp in canonical.generic_params)}]"
+            if canonical.generic_params and not canonical.is_generic_class_instance
+            else ""
+        )
         field_lines = [
-            f"    {m.name}: {format_cy_source_type(m.resolved_type or m.type_annotation)}"
+            (
+                f"    {m.name}: "
+                f"{format_type_for_display(m.resolved_type or m.type_annotation, classes)}"
+            )
             for m in canonical.members
             if isinstance(m, HirVarDecl)
         ]
         body = "\n" + "\n".join(field_lines) if field_lines else ""
-        return f"```cy\nclass {canonical.name}{body}\n```"
+        return f"```cy\nclass {display_name}{gparams}{body}\n```"
     if isinstance(canonical, HirProtocol):
         return f"```cy\nprotocol {canonical.name}\n```"
     if isinstance(canonical, HirTypeAlias):
-        aliased = format_cy_source_type(canonical.resolved_type or canonical.target_type)
+        aliased = format_type_for_display(
+            canonical.resolved_type or canonical.target_type, classes
+        )
         return f"```cy\ntype {canonical.name} = {aliased}\n```"
     if isinstance(canonical, HirModule):
         return f"```cy\n(module) {canonical.name}\n```"
     if isinstance(canonical, HirParam):
         decl_t = canonical.resolved_type or canonical.type_annotation
         shown_t = site_type or decl_t
-        shown_str = format_cy_source_type(shown_t)
-        decl_str = format_cy_source_type(decl_t) if decl_t is not None else shown_str
+        shown_str = format_type_for_display(shown_t, classes)
+        decl_str = format_type_for_display(decl_t, classes) if decl_t is not None else shown_str
         narrowed = (
             f"\n\n_Narrowed from `{decl_str}`_"
             if decl_t is not None and shown_str != decl_str
@@ -223,8 +272,8 @@ def format_hover_markdown(
     if isinstance(canonical, HirVarDecl):
         decl_t = canonical.resolved_type or canonical.type_annotation
         shown_t = site_type or decl_t
-        shown_str = format_cy_source_type(shown_t)
-        decl_str = format_cy_source_type(decl_t) if decl_t is not None else shown_str
+        shown_str = format_type_for_display(shown_t, classes)
+        decl_str = format_type_for_display(decl_t, classes) if decl_t is not None else shown_str
         role = (
             "field"
             if (is_member or id(canonical) in owner_of_member_id)
@@ -238,7 +287,7 @@ def format_hover_markdown(
             else ""
         )
         return f"```cy\n({role}) {canonical.name}: {shown_str}\n```{narrowed}"
-    return f"```cy\n{site_name}: {format_cy_source_type(site_type)}\n```"
+    return f"```cy\n{site_name}: {format_type_for_display(site_type, classes)}\n```"
 
 
 def declaration_location(
@@ -304,6 +353,7 @@ def decl_to_document_symbol(
     *,
     source_lines: Sequence[str],
     owner_of_member_id: Mapping[int, str],
+    classes: Mapping[str, HirClass] | None = None,
 ) -> lsp_types.DocumentSymbol | None:
     """Recursively convert a top-level or member HIR declaration to an LSP ``DocumentSymbol``."""
 
@@ -326,6 +376,7 @@ def decl_to_document_symbol(
                     m,
                     source_lines=source_lines,
                     owner_of_member_id=owner_of_member_id,
+                    classes=classes,
                 )
             )
             is not None
@@ -346,6 +397,7 @@ def decl_to_document_symbol(
                     pm,
                     source_lines=source_lines,
                     owner_of_member_id=owner_of_member_id,
+                    classes=classes,
                 )
             )
             is not None
@@ -360,7 +412,7 @@ def decl_to_document_symbol(
     if isinstance(decl, HirProtocolMethod):
         return lsp_types.DocumentSymbol(
             name=decl.name,
-            detail=format_function_signature(decl),
+            detail=format_function_signature(decl, classes=classes),
             kind=lsp_types.SymbolKind.Method,
             range=full_range,
             selection_range=sel_range,
@@ -377,7 +429,7 @@ def decl_to_document_symbol(
         )
         return lsp_types.DocumentSymbol(
             name=fname,
-            detail=format_function_signature(decl),
+            detail=format_function_signature(decl, classes=classes),
             kind=sk,
             range=full_range,
             selection_range=sel_range,
@@ -395,7 +447,7 @@ def decl_to_document_symbol(
         )
         return lsp_types.DocumentSymbol(
             name=decl.name,
-            detail=format_cy_source_type(decl.resolved_type or decl.type_annotation),
+            detail=format_type_for_display(decl.resolved_type or decl.type_annotation, classes),
             kind=sk,
             range=full_range,
             selection_range=sel_range,
@@ -403,7 +455,7 @@ def decl_to_document_symbol(
     if isinstance(decl, HirTypeAlias):
         return lsp_types.DocumentSymbol(
             name=decl.name,
-            detail=format_cy_source_type(decl.resolved_type or decl.target_type),
+            detail=format_type_for_display(decl.resolved_type or decl.target_type, classes),
             kind=lsp_types.SymbolKind.TypeParameter,
             range=full_range,
             selection_range=sel_range,

@@ -32,7 +32,6 @@ from cyc.hir.nodes import (
     HirVrefType,
 )
 from cyc.hir.source_location import SourcePosition, SourceSpan
-from cyc.hir.type_identity import format_cy_source_type
 from lsprotocol import types as lsp_types
 
 from cy_lang_server.hir_symbol_views import (
@@ -41,6 +40,7 @@ from cy_lang_server.hir_symbol_views import (
     declaration_location,
     format_function_signature,
     format_hover_markdown,
+    format_type_for_display,
     is_specialized_function_instance,
     origin_template_function,
     token_kind_for_target,
@@ -93,8 +93,21 @@ _NON_TREE_FIELD_NAMES: Final[frozenset[str]] = frozenset(
         "scope",
         "global_scope",
         "resolved_def",
+        "resolved_type",
         "resolved_func",
         "resolved_ctor",
+        "declared_target_type",
+        "type_object_actual_type",
+        "class_field_types",
+        "declared_field_types",
+        "direct_field_types",
+        "field_types",
+        "generic_type_args",
+        "class_assign_function",
+        "class_assign_arguments",
+        "cref_protocol_receiver",
+        "protocol_return_type",
+        "protocol_annotation",
         "redefined_target",
         "parameter_declaration",
         "declaration",
@@ -313,6 +326,7 @@ class HirQueryIndex:
                 decl,
                 source_lines=self.source_lines,
                 owner_of_member_id=self._owner_of_member_id,
+                classes=self._classes_by_name,
             )
             if sym is None or decl.span is None:
                 continue
@@ -411,6 +425,11 @@ class HirQueryIndex:
                     _SpanRecord(span=ns_span, node=node, ancestors=ancestors)
                 )
                 self._emit_token(ns_span, "namespace", ("declaration",))
+            return
+
+        # Skip nodes whose provenance explicitly points to another file (e.g. stdlib/std.cyi).
+        origin = node.provenance.origin_source_path
+        if origin is not None and os.path.abspath(origin) != self.target_path:
             return
 
         if node.span is not None and not node.span.is_synthetic and node.span.start.line > 0:
@@ -796,7 +815,10 @@ class HirQueryIndex:
                         )
                     return ResolvedSymbolInfo(
                         canonical_target=None,
-                        hover_markdown=f"```cy\n(type) {format_cy_source_type(node)}\n```",
+                        hover_markdown=(
+                            f"```cy\n(type) "
+                            f"{format_type_for_display(node, self._classes_by_name)}\n```"
+                        ),
                         hover_span=sp,
                         definition_path=None,
                         definition_span=None,
@@ -877,7 +899,7 @@ class HirQueryIndex:
             if site_type is None:
                 return None
             label = "property" if is_member else "expression"
-            t_str = format_cy_source_type(site_type)
+            t_str = format_type_for_display(site_type, self._classes_by_name)
             return ResolvedSymbolInfo(
                 canonical_target=None,
                 hover_markdown=f"```cy\n({label}) {site_name}: {t_str}\n```",
@@ -900,6 +922,7 @@ class HirQueryIndex:
             is_member=is_member,
             owner_of_member_id=self._owner_of_member_id,
             functions_by_name=self._functions_by_name,
+            classes=self._classes_by_name,
         )
         return ResolvedSymbolInfo(
             canonical_target=canonical,

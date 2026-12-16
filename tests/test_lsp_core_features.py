@@ -152,6 +152,114 @@ def check(item: variant[int64, str]) -> int64:
     assert len(tokens.data) % 5 == 0
 
 
+def test_stdlib_container_str_slice_hover_and_definition(tmp_path: Path) -> None:
+    """Verify hover and stdlib/std.cyi definitions for list, dict, set, str, and slice."""
+
+    source = """\
+def inspect_stdlib() -> None:
+    nums: list[int64] = [1, 2, 3]
+    scores: dict[str, int64] = {"a": 1}
+    seen: set[int64] = {1, 2}
+    title: str = "hello"
+    sl: slice = slice(0, 2)
+    nums.append(4)
+    dict_ok: bool = scores.remove("a")
+    set_ok: bool = seen.remove(1)
+    first_byte: uint8 = title.byte_at(0)
+    sl_begin: int64 = sl.start
+    vals = scores.values()
+"""
+    analyzer = WorkspaceDocumentAnalyzer(compiler_root=_repo_root())
+    doc_path = tmp_path / "stdlib_hover_def.cy"
+    uri = path_to_uri(doc_path)
+    snap = analyzer.open_or_update_document(uri, source)
+    assert snap.diagnostics == ()
+    assert snap.index is not None
+    idx = snap.index
+
+    std_cyi_path = (_repo_root() / "stdlib" / "std.cyi").resolve()
+    std_cyi_lines = std_cyi_path.read_text(encoding="utf-8").splitlines()
+    source_lines = source.splitlines()
+
+    def _assert_hover_and_std_def(
+        line_1based: int,
+        token: str,
+        expected_hover_substr: str,
+        expected_cyi_substr: str,
+    ) -> None:
+        col = source_lines[line_1based - 1].index(token)
+        hover = idx.hover_at(line_1based, col)
+        assert hover is not None, f"missing hover for {token!r} on line {line_1based}"
+        hover_md = cast(lsp_types.MarkupContent, hover.contents).value
+        assert expected_hover_substr in hover_md
+
+        location = idx.definition_at(line_1based, col)
+        assert location is not None, f"missing definition for {token!r} on line {line_1based}"
+        assert uri_to_path(location.uri) == std_cyi_path
+        target_line_text = std_cyi_lines[location.range.start.line]
+        assert expected_cyi_substr in target_line_text
+
+    # Variable hovers expand instantiated generic containers to readable source syntax.
+    for line_no, var_name, expected_type in (
+        (2, "nums", "list[int64]"),
+        (3, "scores", "dict[str, int64]"),
+        (4, "seen", "set[int64]"),
+        (5, "title", "str"),
+        (6, "sl", "slice"),
+    ):
+        var_col = source_lines[line_no - 1].index(var_name)
+        var_hover = idx.hover_at(line_no, var_col)
+        assert var_hover is not None
+        assert f"(variable) {var_name}: {expected_type}" in cast(
+            lsp_types.MarkupContent, var_hover.contents
+        ).value
+
+    # Type annotations jump straight to class definitions in stdlib/std.cyi.
+    _assert_hover_and_std_def(2, "list", "class list[T]", "class list[T]:")
+    _assert_hover_and_std_def(3, "dict", "class dict[K, V]", "class dict[K: Hashable, V]:")
+    _assert_hover_and_std_def(4, "set", "class set[T]", "class set[T: Hashable]:")
+    _assert_hover_and_std_def(5, "str", "class str", "class str:")
+    _assert_hover_and_std_def(6, "slice", "class slice", "class slice:")
+
+    # Member accesses show source-level signatures and jump straight to stdlib/std.cyi members.
+    _assert_hover_and_std_def(
+        7,
+        "append",
+        "def list[int64].append(self, value: int64) -> None",
+        "def append(",
+    )
+    _assert_hover_and_std_def(
+        8,
+        "remove",
+        "def dict[str, int64].remove(self, key: cref[str]) -> bool",
+        "def remove(",
+    )
+    _assert_hover_and_std_def(
+        9,
+        "remove",
+        "def set[int64].remove(self, elem: cref[int64]) -> bool",
+        "def remove(",
+    )
+    _assert_hover_and_std_def(
+        10,
+        "byte_at",
+        "def str.byte_at(self, index: int64) -> uint8",
+        "def byte_at(",
+    )
+    _assert_hover_and_std_def(
+        11,
+        "start",
+        "(field) start: int64",
+        "start: int64",
+    )
+    _assert_hover_and_std_def(
+        12,
+        "values",
+        "def dict[str, int64].values(self) -> dict_values[str, int64]",
+        "def values(",
+    )
+
+
 def test_stdio_lsp_end_to_end_hover_and_diagnostics(tmp_path: Path) -> None:
     """Verify didOpen diagnostics and hover via a real ``python -m cy_lang_server --stdio`` run."""
 

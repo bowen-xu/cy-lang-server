@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from cyc.exceptions import BUILTIN_EXCEPTIONS
 from cyc.hir.call_resolution import class_hierarchy, lookup_method_overloads
@@ -19,7 +19,6 @@ from cyc.hir.nodes import (
     HirTypeObjectType,
     HirUnresolvedType,
 )
-from cyc.hir.type_identity import format_cy_source_type
 from lsprotocol import types as lsp_types
 
 from cy_lang_server.builtin_member_specs import (
@@ -33,6 +32,10 @@ from cy_lang_server.hir_index import (
     canonical_declaration,
     is_specialized_function_instance,
 )
+from cy_lang_server.hir_symbol_views import (
+    format_owner_display_name,
+    format_type_for_display,
+)
 from cy_lang_server.incomplete_recovery import ResolvedReceiver
 
 __all__: list[str] = [
@@ -43,11 +46,14 @@ __all__: list[str] = [
 ]
 
 
-def _format_param_label(param: HirParam) -> str:
+def _format_param_label(
+    param: HirParam,
+    classes: Mapping[str, HirClass] | None = None,
+) -> str:
     star = "**" if param.is_kwargs else "*" if param.is_args else ""
     p_type = param.resolved_type or param.type_annotation
     if p_type is not None:
-        return f"{star}{param.name}: {format_cy_source_type(p_type)}"
+        return f"{star}{param.name}: {format_type_for_display(p_type, classes)}"
     return f"{star}{param.name}"
 
 
@@ -57,6 +63,7 @@ def _build_hir_signature_info(
     display_name: str | None = None,
     skip_self: bool = False,
     return_override: str | None = None,
+    classes: Mapping[str, HirClass] | None = None,
 ) -> lsp_types.SignatureInformation:
     params_slice: Sequence[HirParam] = func.params
     if (
@@ -70,7 +77,7 @@ def _build_hir_signature_info(
     ):
         params_slice = params_slice[1:]
 
-    param_labels = [_format_param_label(p) for p in params_slice]
+    param_labels = [_format_param_label(p, classes) for p in params_slice]
     gparams = (
         f"[{', '.join(gp.name for gp in func.generic_params)}]"
         if func.generic_params
@@ -81,7 +88,7 @@ def _build_hir_signature_info(
         if isinstance(func, HirFunction) and func.symbol_identity.source_name
         else func.name
     )
-    ret_text = return_override or format_cy_source_type(func.return_type)
+    ret_text = return_override or format_type_for_display(func.return_type, classes)
     prefix = "" if return_override is not None else "def "
     label = f"{prefix}{name}{gparams}({', '.join(param_labels)}) -> {ret_text}"
     return lsp_types.SignatureInformation(
@@ -125,20 +132,22 @@ def _signatures_for_class_constructor(
             ):
                 init_funcs.append(member)
 
+    display_cls = format_owner_display_name(cls.name, classes_map) or cls.name
     if init_funcs:
         sigs = [
             _build_hir_signature_info(
                 fn,
-                display_name=cls.name,
+                display_name=display_cls,
                 skip_self=True,
-                return_override=cls.name,
+                return_override=display_cls,
+                classes=classes_map,
             )
             for fn in init_funcs
         ]
         return (sigs, [canonical_declaration(fn) for fn in init_funcs])
 
     return (
-        [lsp_types.SignatureInformation(label=f"{cls.name}() -> {cls.name}", parameters=[])],
+        [lsp_types.SignatureInformation(label=f"{display_cls}() -> {display_cls}", parameters=[])],
         [cls],
     )
 
@@ -150,13 +159,14 @@ def signatures_for_name_call(
     """Collect all overload signatures for a free function, class constructor, or builtin call."""
 
     if index is not None:
-        cls = index.classes_by_name().get(callee_name)
+        classes_map = index.classes_by_name()
+        cls = classes_map.get(callee_name)
         if cls is None and callee_name in index.type_aliases_by_name():
             target_t = index.type_aliases_by_name()[callee_name].target_type
             if isinstance(target_t, (HirUnresolvedType, HirGenericClassType)):
-                cls = index.classes_by_name().get(target_t.name)
+                cls = classes_map.get(target_t.name)
         if cls is not None:
-            return _signatures_for_class_constructor(cls, index.classes_by_name())
+            return _signatures_for_class_constructor(cls, classes_map)
 
         fn_overloads = [
             fn
@@ -165,7 +175,12 @@ def signatures_for_name_call(
         ]
         if fn_overloads:
             return (
-                [_build_hir_signature_info(fn, display_name=callee_name) for fn in fn_overloads],
+                [
+                    _build_hir_signature_info(
+                        fn, display_name=callee_name, classes=classes_map
+                    )
+                    for fn in fn_overloads
+                ],
                 [canonical_declaration(fn) for fn in fn_overloads],
             )
 
@@ -228,6 +243,7 @@ def signatures_for_member_call(
     if resolved.expr_type is None:
         return ([], [])
 
+    classes_map = resolved.index.classes_by_name()
     inner_type, is_cref, _ = unwrap_receiver_type(resolved.expr_type, resolved.index)
     static_only = False
     if isinstance(inner_type, HirTypeObjectType):
@@ -235,18 +251,16 @@ def signatures_for_member_call(
         static_only = True
 
     if isinstance(inner_type, (HirUnresolvedType, HirGenericClassType)):
-        cls = resolved.index.classes_by_name().get(inner_type.name)
+        cls = classes_map.get(inner_type.name)
         if cls is not None:
-            overloads = lookup_method_overloads(cls, method_name, resolved.index.classes_by_name())
+            overloads = lookup_method_overloads(cls, method_name, classes_map)
             methods: list[HirFunction] = []
             if overloads is not None:
                 methods = [
                     fn for fn in overloads.funcs if not is_specialized_function_instance(fn)
                 ]
             if not methods:
-                for ancestor in reversed(
-                    class_hierarchy(cls, resolved.index.classes_by_name()) or [cls]
-                ):
+                for ancestor in reversed(class_hierarchy(cls, classes_map) or [cls]):
                     for member in ancestor.members:
                         if (
                             isinstance(member, HirFunction)
@@ -260,10 +274,16 @@ def signatures_for_member_call(
                     fn for fn in methods if decorators_mark_staticmethod(fn.decorator_calls)
                 ]
             if methods:
-                qname = f"{cls.name}.{method_name}"
+                owner_display = format_owner_display_name(cls.name, classes_map) or cls.name
+                qname = f"{owner_display}.{method_name}"
                 return (
                     [
-                        _build_hir_signature_info(fn, display_name=qname, skip_self=True)
+                        _build_hir_signature_info(
+                            fn,
+                            display_name=qname,
+                            skip_self=True,
+                            classes=classes_map,
+                        )
                         for fn in methods
                     ],
                     [canonical_declaration(fn) for fn in methods],
@@ -276,7 +296,12 @@ def signatures_for_member_call(
                 qname = f"{proto.name}.{method_name}"
                 return (
                     [
-                        _build_hir_signature_info(pm, display_name=qname, skip_self=True)
+                        _build_hir_signature_info(
+                            pm,
+                            display_name=qname,
+                            skip_self=True,
+                            classes=classes_map,
+                        )
                         for pm in p_methods
                     ],
                     list(p_methods),
@@ -284,11 +309,15 @@ def signatures_for_member_call(
 
     specs = [
         sp
-        for sp in builtin_container_or_primitive_methods(inner_type, is_cref=is_cref)
+        for sp in builtin_container_or_primitive_methods(
+            inner_type,
+            is_cref=is_cref,
+            classes=classes_map,
+        )
         if sp.name == method_name
     ]
     if specs:
-        owner_label = format_cy_source_type(inner_type)
+        owner_label = format_type_for_display(inner_type, classes_map)
         return (
             [_method_spec_to_signature_info(sp, owner_label) for sp in specs],
             [None] * len(specs),

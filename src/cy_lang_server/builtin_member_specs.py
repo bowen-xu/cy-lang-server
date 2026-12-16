@@ -1,25 +1,24 @@
-"""Completion and signature specs for Cy keywords, builtins, and container/primitive methods."""
+"""Completion and signature specs for Cy keywords, builtin types, and aggregate/scalar methods."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final
 
 from cyc.grounding.primitive_types import PRIMITIVE_TYPES
 from cyc.hir.nodes import (
     HirArrayType,
+    HirClass,
     HirCrefType,
-    HirDictType,
-    HirListType,
     HirPrimitiveType,
     HirRefType,
-    HirSetType,
     HirTupleType,
     HirType,
     HirUnresolvedType,
     HirVrefType,
 )
-from cyc.hir.type_identity import format_cy_source_type
+from cyc.hir.type_identity import format_cy_source_type, format_cy_source_type_with_classes
 
 from cy_lang_server.hir_index import HirQueryIndex
 
@@ -76,10 +75,6 @@ CY_BUILTIN_TYPES: Final[tuple[str, ...]] = (
     "float32",
     "float64",
     "bool",
-    "str",
-    "list",
-    "dict",
-    "set",
     "tuple",
     "array",
     "variant",
@@ -161,21 +156,23 @@ def builtin_container_or_primitive_methods(
     inner_type: HirType,
     *,
     is_cref: bool,
+    classes: Mapping[str, HirClass] | None = None,
 ) -> list[MethodSpec]:
-    """Return builtin method specs for a container or primitive type supported by Cy semantics."""
+    """Return builtin method specs for language-level aggregates and true scalar primitives.
 
-    if isinstance(inner_type, HirListType):
-        elem = format_cy_source_type(inner_type.inner)
-        specs: list[MethodSpec] = []
-        if not is_cref:
-            specs.append(MethodSpec("append", (f"item: {elem}",), "None", "在列表尾部追加元素。"))
-        specs.append(
-            MethodSpec("contains", (f"item: {elem}",), "bool", "判断列表是否包含指定元素。")
-        )
-        return specs
+    Standard library classes (``str``, ``list``, ``dict``, ``set``, ``slice``) resolve their
+    members uniformly from ``std.cylib`` prelude ``HirClass`` definitions instead of this table.
+    """
+
+    # Retained in the public signature so callers can pass receiver constness uniformly.
+    _ = is_cref
 
     if isinstance(inner_type, HirArrayType):
-        elem = format_cy_source_type(inner_type.inner)
+        elem = (
+            format_cy_source_type_with_classes(inner_type.inner, classes)
+            if classes is not None
+            else format_cy_source_type(inner_type.inner)
+        )
         return [
             MethodSpec("contains", (f"item: {elem}",), "bool", "判断定长数组是否包含指定元素。")
         ]
@@ -183,33 +180,12 @@ def builtin_container_or_primitive_methods(
     if isinstance(inner_type, HirTupleType):
         return [MethodSpec("contains", ("item",), "bool", "判断元组是否包含指定元素。")]
 
-    if isinstance(inner_type, HirSetType):
-        elem = format_cy_source_type(inner_type.inner)
-        specs = []
-        if not is_cref:
-            specs.append(MethodSpec("add", (f"item: {elem}",), "None", "向集合插入元素。"))
-            specs.append(MethodSpec("remove", (f"item: {elem}",), "None", "从集合移除元素。"))
-        specs.append(
-            MethodSpec("contains", (f"item: {elem}",), "bool", "判断集合是否包含指定元素。")
-        )
-        return specs
-
-    if isinstance(inner_type, HirDictType):
-        k_str = format_cy_source_type(inner_type.key)
-        v_str = format_cy_source_type(inner_type.value)
-        specs = [MethodSpec("contains", (f"key: {k_str}",), "bool", "判断字典是否包含指定键。")]
-        if not is_cref:
-            specs.append(MethodSpec("remove", (f"key: {k_str}",), "None", "删除字典中的指定键。"))
-        specs.append(
-            MethodSpec("values", (), f"dict.values[{k_str}, {v_str}]", "返回字典值迭代视图。")
-        )
-        specs.append(
-            MethodSpec("items", (), f"dict.items[{k_str}, {v_str}]", "返回字典键值对迭代视图。")
-        )
-        return specs
-
     if isinstance(inner_type, HirPrimitiveType):
-        grounded_type = PRIMITIVE_TYPES.get(inner_type.kind.name.lower())
+        prim_name = inner_type.kind.name.lower()
+        # ``str`` is a stdlib prelude class; never fall back to legacy grounding tables for it.
+        if prim_name == "str":
+            return []
+        grounded_type = PRIMITIVE_TYPES.get(prim_name)
         if grounded_type is None:
             return []
         prim_specs: list[MethodSpec] = []

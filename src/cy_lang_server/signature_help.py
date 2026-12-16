@@ -33,6 +33,7 @@ from cy_lang_server.hir_index import (
     is_specialized_function_instance,
 )
 from cy_lang_server.hir_symbol_views import (
+    collect_module_classes,
     format_owner_display_name,
     format_type_for_display,
 )
@@ -221,11 +222,17 @@ def signatures_for_member_call(
     """Collect all overload signatures for a module-qualified, class/protocol, or builtin method."""
 
     if resolved.module_target is not None:
-        mod_funcs: list[HirFunction] = []
-        mod_classes: dict[str, HirClass] = {}
-        for pub_name, decl in iter_exported_decls(resolved.module_target):
+        mod_classes = collect_module_classes(
+            resolved.module_target,
+            resolved.index.classes_by_name(),
+            host_module=resolved.index.hir_module,
+        )
+        exported = list(iter_exported_decls(resolved.module_target))
+        for _, decl in exported:
             if isinstance(decl, HirClass):
-                mod_classes[decl.name] = decl
+                mod_classes.setdefault(decl.name, decl)
+        mod_funcs: list[HirFunction] = []
+        for pub_name, decl in exported:
             if pub_name != method_name:
                 continue
             if isinstance(decl, HirClass):
@@ -235,7 +242,12 @@ def signatures_for_member_call(
         if mod_funcs:
             qname = f"{resolved.module_target.name}.{method_name}"
             return (
-                [_build_hir_signature_info(fn, display_name=qname) for fn in mod_funcs],
+                [
+                    _build_hir_signature_info(
+                        fn, display_name=qname, classes=mod_classes
+                    )
+                    for fn in mod_funcs
+                ],
                 [canonical_declaration(fn) for fn in mod_funcs],
             )
         return ([], [])

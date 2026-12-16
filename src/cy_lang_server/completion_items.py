@@ -50,6 +50,7 @@ from cy_lang_server.hir_index import (
     is_specialized_function_instance,
 )
 from cy_lang_server.hir_symbol_views import (
+    collect_module_classes,
     format_owner_display_name,
     format_type_for_display,
 )
@@ -108,6 +109,8 @@ def complete_module_names(
 def _export_decls_to_completion_items(
     exported: Iterable[tuple[str, HirNode]],
     prefix: str,
+    *,
+    classes: Mapping[str, HirClass] | None = None,
 ) -> list[lsp_types.CompletionItem]:
     grouped_funcs: dict[str, list[HirFunction]] = {}
     other_decls: list[tuple[str, HirNode]] = []
@@ -124,9 +127,11 @@ def _export_decls_to_completion_items(
     seen: set[str] = set()
     for fn_name, overloads in grouped_funcs.items():
         seen.add(fn_name)
-        primary = format_function_signature(overloads[0])
+        primary = format_function_signature(overloads[0], classes=classes)
         suffix = f" (+{len(overloads) - 1} overloads)" if len(overloads) > 1 else ""
-        doc_lines = "\n".join(format_function_signature(fn) for fn in overloads)
+        doc_lines = "\n".join(
+            format_function_signature(fn, classes=classes) for fn in overloads
+        )
         items.append(
             lsp_types.CompletionItem(
                 label=fn_name,
@@ -159,15 +164,19 @@ def _export_decls_to_completion_items(
                 )
             )
         elif isinstance(decl, HirTypeAlias):
+            alias_target = format_type_for_display(decl.target_type, classes)
             items.append(
                 lsp_types.CompletionItem(
                     label=pub_name,
                     kind=lsp_types.CompletionItemKind.Struct,
-                    detail=f"type {decl.name} = {format_type_for_display(decl.target_type)}",
+                    detail=f"type {decl.name} = {alias_target}",
                 )
             )
         elif isinstance(decl, HirVarDecl):
-            v_type = format_type_for_display(decl.resolved_type or decl.type_annotation)
+            v_type = format_type_for_display(
+                decl.resolved_type or decl.type_annotation,
+                classes,
+            )
             items.append(
                 lsp_types.CompletionItem(
                     label=pub_name,
@@ -198,7 +207,17 @@ def complete_imported_symbols(
         target_mod = analyzer.load_imported_module(snap.path, module_name)
     if target_mod is None:
         return []
-    return _export_decls_to_completion_items(iter_exported_decls(target_mod), partial)
+    extra_classes = snap.index.classes_by_name() if snap.index is not None else None
+    classes_map = collect_module_classes(
+        target_mod,
+        extra_classes,
+        host_module=snap.hir_module,
+    )
+    return _export_decls_to_completion_items(
+        iter_exported_decls(target_mod),
+        partial,
+        classes=classes_map,
+    )
 
 
 def complete_members_for_receiver(
@@ -208,9 +227,15 @@ def complete_members_for_receiver(
     """Provide member completions for a resolved namespace, class, protocol, variant, or builtin."""
 
     if resolved.module_target is not None:
+        classes_map = collect_module_classes(
+            resolved.module_target,
+            resolved.index.classes_by_name(),
+            host_module=resolved.index.hir_module,
+        )
         return _export_decls_to_completion_items(
             iter_exported_decls(resolved.module_target),
             member_prefix,
+            classes=classes_map,
         )
 
     items: list[lsp_types.CompletionItem] = []

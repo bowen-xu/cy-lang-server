@@ -395,6 +395,83 @@ def check_stdlib(
         assert by_label[std_name].kind == lsp_types.CompletionItemKind.Class
 
 
+def test_cross_module_container_completions_and_signature_help(tmp_path: Path) -> None:
+    """Verify cross-module exports format generic stdlib container types without mangling."""
+
+    helper_file = tmp_path / "container_api.cy"
+    _ = helper_file.write_text(
+        """\
+DEFAULT_IDS: list[int64] = [1, 2]
+
+def index_items(xs: list[int64]) -> dict[str, list[int64]]:
+    return {"ids": xs}
+
+class Registry:
+    buckets: dict[str, list[int64]]
+
+    def __init__(self, buckets: dict[str, list[int64]]) -> None:
+        self.buckets = buckets
+""",
+        encoding="utf-8",
+    )
+
+    analyzer = WorkspaceDocumentAnalyzer(compiler_root=_repo_root())
+    analyzer.set_workspace_roots([tmp_path])
+    main_path = tmp_path / "consumer.cy"
+    uri = path_to_uri(main_path)
+
+    # 1. `from container_api import ` completion formats exported function/variable containers.
+    _ = analyzer.open_or_update_document(uri, "from container_api import \n")
+    from_comp = provide_completions(analyzer, uri, lsp_types.Position(line=0, character=26))
+    from_by_label = {item.label: item for item in from_comp.items}
+    assert from_by_label["index_items"].detail == (
+        "def index_items(xs: list[int64]) -> dict[str, list[int64]]"
+    )
+    assert from_by_label["DEFAULT_IDS"].detail == "DEFAULT_IDS: list[int64]"
+
+    # 2. Namespace `container_api.` completion formats exported container signatures cleanly.
+    base = """\
+import container_api
+
+def run() -> None:
+"""
+    cursor_line = len(base.splitlines())
+    _ = analyzer.open_or_update_document(uri, base + "    container_api.\n")
+    ns_comp = provide_completions(
+        analyzer,
+        uri,
+        lsp_types.Position(line=cursor_line, character=18),
+    )
+    ns_by_label = {item.label: item for item in ns_comp.items}
+    assert ns_by_label["index_items"].detail == (
+        "def index_items(xs: list[int64]) -> dict[str, list[int64]]"
+    )
+    assert ns_by_label["DEFAULT_IDS"].detail == "DEFAULT_IDS: list[int64]"
+
+    # 3. Module-qualified function and constructor signatureHelp expand nested generic containers.
+    _ = analyzer.open_or_update_document(uri, base + "    container_api.index_items(\n")
+    fn_sig = provide_signature_help(
+        analyzer,
+        uri,
+        lsp_types.Position(line=cursor_line, character=30),
+    )
+    assert fn_sig is not None
+    assert [s.label for s in fn_sig.signatures] == [
+        "def container_api.index_items(xs: list[int64]) -> dict[str, list[int64]]"
+    ]
+
+    _ = analyzer.open_or_update_document(uri, base + "    container_api.Registry(\n")
+    ctor_sig = provide_signature_help(
+        analyzer,
+        uri,
+        lsp_types.Position(line=cursor_line, character=27),
+    )
+    assert ctor_sig is not None
+    assert [s.label for s in ctor_sig.signatures] == [
+        "Registry(buckets: dict[str, list[int64]]) -> Registry"
+    ]
+
+
 def test_overload_and_method_signature_help(tmp_path: Path) -> None:
     """Verify signatureHelp and active parameter tracking for overloads, ctors, and methods."""
 

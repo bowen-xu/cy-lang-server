@@ -260,6 +260,61 @@ def inspect_stdlib() -> None:
     )
 
 
+def test_typed_assignment_target_hover_definition_and_references(tmp_path: Path) -> None:
+    """Verify hover, definition, refs, and tokens on typed assignment target annotations."""
+
+    source = """\
+class Payload:
+    value: int64
+
+    def __init__(self, v: int64) -> None:
+        self.value = v
+
+class Holder:
+    item: Payload
+
+    def __init__(self, x: Payload) -> None:
+        self.item: Payload = x
+"""
+    analyzer = WorkspaceDocumentAnalyzer(compiler_root=_repo_root())
+    doc_path = tmp_path / "typed_assign.cy"
+    uri = path_to_uri(doc_path)
+    snap = analyzer.open_or_update_document(uri, source)
+    assert snap.diagnostics == ()
+    assert snap.index is not None
+    idx = snap.index
+
+    lines = source.splitlines()
+    # Line 11: `        self.item: Payload = x`
+    assign_line = 11
+    payload_col = lines[assign_line - 1].index("Payload")
+
+    hover = idx.hover_at(assign_line, payload_col)
+    assert hover is not None
+    assert "class Payload" in cast(lsp_types.MarkupContent, hover.contents).value
+
+    location = idx.definition_at(assign_line, payload_col)
+    assert location is not None
+    assert uri_to_path(location.uri) == doc_path.resolve()
+    assert location.range.start.line == 0
+
+    refs = idx.references_at(assign_line, payload_col, include_declaration=True)
+    ref_lines_1based = {loc.range.start.line + 1 for loc in refs}
+    assert {1, 8, 10, 11} <= ref_lines_1based
+
+    # Ensure the semantic tokens stream covers the `Payload` type annotation on line 11.
+    tokens = idx.semantic_tokens().data
+    decoded_positions: list[tuple[int, int, int]] = []
+    cur_line = 0
+    cur_char = 0
+    for i in range(0, len(tokens), 5):
+        delta_line, delta_start, length = tokens[i], tokens[i + 1], tokens[i + 2]
+        cur_line += delta_line
+        cur_char = delta_start if delta_line > 0 else cur_char + delta_start
+        decoded_positions.append((cur_line + 1, cur_char, length))
+    assert (assign_line, payload_col, len("Payload")) in decoded_positions
+
+
 def test_stdio_lsp_end_to_end_hover_and_diagnostics(tmp_path: Path) -> None:
     """Verify didOpen diagnostics and hover via a real ``python -m cy_lang_server --stdio`` run."""
 

@@ -96,7 +96,6 @@ _NON_TREE_FIELD_NAMES: Final[frozenset[str]] = frozenset(
         "resolved_type",
         "resolved_func",
         "resolved_ctor",
-        "declared_target_type",
         "type_object_actual_type",
         "class_field_types",
         "declared_field_types",
@@ -376,6 +375,9 @@ class HirQueryIndex:
             if isinstance(decl, (HirClass, HirProtocol, HirTypeAlias, HirFunction, HirVarDecl)):
                 self._register_declaration_ref(canonical_declaration(decl))
 
+        # Index instantiated generic classes from resolved imports for type display/member lookup.
+        self._index_imported_generic_class_instances(self.hir_module, set())
+
         visited: set[int] = set()
         walked_template_ids: set[int] = set()
         for imp in self.hir_module.imports:
@@ -393,6 +395,20 @@ class HirQueryIndex:
         for stmt in self.hir_module.body:
             if self._belongs_to_target_file(stmt):
                 self._walk_node(stmt, (), visited)
+
+    def _index_imported_generic_class_instances(
+        self,
+        module: HirModule,
+        seen_modules: set[int],
+    ) -> None:
+        for dep in module.module_metadata.resolved_import_modules:
+            if not isinstance(dep, HirModule) or id(dep) in seen_modules:
+                continue
+            seen_modules.add(id(dep))
+            for decl in dep.declarations:
+                if isinstance(decl, HirClass) and decl.is_generic_class_instance:
+                    self._classes_by_name.setdefault(decl.name, decl)
+            self._index_imported_generic_class_instances(dep, seen_modules)
 
     def _register_declaration_ref(self, decl: HirNode) -> None:
         sp = decl.name_span or decl.span

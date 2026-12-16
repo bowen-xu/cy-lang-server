@@ -29,6 +29,7 @@ from cy_lang_server.uri_coords import source_span_to_lsp_range
 
 __all__: list[str] = [
     "canonical_declaration",
+    "collect_module_classes",
     "decl_to_document_symbol",
     "declaration_location",
     "format_function_signature",
@@ -39,6 +40,53 @@ __all__: list[str] = [
     "origin_template_function",
     "token_kind_for_target",
 ]
+
+
+def collect_module_classes(
+    hir_module: HirModule,
+    extra_classes: Mapping[str, HirClass] | None = None,
+    *,
+    host_module: HirModule | None = None,
+) -> dict[str, HirClass]:
+    """Collect all ``HirClass`` declarations (including generic instances) for a module."""
+
+    classes: dict[str, HirClass] = dict(extra_classes) if extra_classes is not None else {}
+    target_path = os.path.abspath(hir_module.source_path) if hir_module.source_path else None
+    visited_full: set[int] = set()
+    visited_instances: set[int] = set()
+
+    def _matches_target(mod: HirModule) -> bool:
+        if mod is hir_module:
+            return True
+        if target_path is not None and mod.source_path:
+            return os.path.abspath(mod.source_path) == target_path
+        return mod.name == hir_module.name
+
+    def _collect_from_graph(mod: HirModule, *, include_non_instances: bool) -> None:
+        mid = id(mod)
+        if include_non_instances:
+            if mid in visited_full:
+                return
+            visited_full.add(mid)
+        else:
+            if mid in visited_full or mid in visited_instances:
+                return
+            visited_instances.add(mid)
+        for decl in mod.declarations:
+            if isinstance(decl, HirClass):
+                if include_non_instances or decl.is_generic_class_instance:
+                    classes[decl.name] = decl
+        for dep in mod.module_metadata.resolved_import_modules:
+            if isinstance(dep, HirModule):
+                _collect_from_graph(
+                    dep,
+                    include_non_instances=include_non_instances or _matches_target(dep),
+                )
+
+    if host_module is not None:
+        _collect_from_graph(host_module, include_non_instances=False)
+    _collect_from_graph(hir_module, include_non_instances=True)
+    return classes
 
 
 def format_type_for_display(
